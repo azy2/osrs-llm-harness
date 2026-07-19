@@ -10,6 +10,7 @@ for anything missing. Exit code 0 = fully set up, 1 = something needs work.
 from __future__ import annotations
 
 import importlib
+import os
 import shutil
 import sys
 from pathlib import Path
@@ -17,9 +18,40 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))  # project packages import from the working tree
 
+# Windows consoles default to a legacy code page (e.g. cp1252) that can't encode
+# the ✓/✗/⚠/→ status glyphs below — force UTF-8 so the checker runs there too.
+if hasattr(sys.stdout, "reconfigure"):
+    try:
+        sys.stdout.reconfigure(encoding="utf-8")
+    except Exception:
+        pass
+
 BUNDLE = ROOT / "dps_calc" / "sidecar.bundle.mjs"
 VENDOR = ROOT / "vendor" / "osrs-dps-calc"
 CALC_REV = "32815ff6cd2dfdd4fb6e17491f5cfdba7ba809d1"
+
+# Remediation differs by OS: Linux/macOS provision the toolchain through the Nix
+# dev shell (flake.nix + .envrc); native Windows installs Python/Node directly.
+WIN = os.name == "nt"
+BUILD_CMD = "python dps_calc\\build.py" if WIN else "./dps_calc/build.sh"
+# How to get python + numpy/scipy/pytest onto PATH.
+PY_FIX = (
+    "install Python >= 3.10 from python.org, then `pip install numpy scipy pytest`"
+    if WIN else
+    "enter the dev shell: `nix develop` (or `direnv allow`); "
+    "flake.nix provides python3+numpy+scipy+pytest. "
+    "If Nix is unavailable, ask the user how to install them."
+)
+NODE_FIX = (
+    "install Node.js from nodejs.org and ensure it is on PATH"
+    if WIN else
+    "enter the dev shell: `nix develop` — flake.nix provides nodejs_22"
+)
+TOOLS_FIX = (
+    "install with npm (e.g. `npm i -g yarn esbuild`) or use npx"
+    if WIN else
+    "enter the dev shell: `nix develop`"
+)
 
 FAILURES: list[str] = []
 WARNINGS: list[str] = []
@@ -48,16 +80,13 @@ def check_python() -> None:
     if v >= (3, 10):
         ok(f"python {v.major}.{v.minor}.{v.micro}")
     else:
-        fail(f"python {v.major}.{v.minor} is too old", "python >= 3.10 required (flake.nix provides it)")
+        fail(f"python {v.major}.{v.minor} is too old", PY_FIX)
     for mod in ("numpy", "scipy", "pytest"):
         try:
             m = importlib.import_module(mod)
             ok(f"{mod} {getattr(m, '__version__', '')}")
         except ImportError:
-            fail(f"{mod} not installed",
-                 "enter the dev shell: `nix develop` (or `direnv allow`); "
-                 "flake.nix provides python3+numpy+scipy+pytest. "
-                 "If Nix is unavailable, ask the user how to install them.")
+            fail(f"{mod} not installed", PY_FIX)
 
 
 def check_libraries() -> None:
@@ -89,8 +118,7 @@ def check_dps_calc() -> None:
     if node:
         ok(f"node on PATH ({node})")
     else:
-        fail("node not on PATH (needed to run the sidecar)",
-             "enter the dev shell: `nix develop` — flake.nix provides nodejs_22")
+        fail("node not on PATH (needed to run the sidecar)", NODE_FIX)
         return  # no point checking further
     if not VENDOR.exists():
         fail("vendor/osrs-dps-calc not cloned",
@@ -100,7 +128,7 @@ def check_dps_calc() -> None:
         ok("vendor/osrs-dps-calc present")
     if not BUNDLE.exists():
         fail("dps_calc/sidecar.bundle.mjs not built",
-             "./dps_calc/build.sh (needs esbuild — provided by flake.nix)")
+             f"{BUILD_CMD} (needs esbuild — from node_modules/npx, or the Nix dev shell)")
     else:
         ok("sidecar bundle present")
         try:
@@ -110,30 +138,43 @@ def check_dps_calc() -> None:
             ok(f"sidecar responds (calc rev {r.get('calcRev', '?')[:8]})")
         except Exception as e:
             fail(f"sidecar ping failed: {e}",
-                 "rebuild: ./dps_calc/build.sh; then re-run this check")
+                 f"rebuild: {BUILD_CMD}; then re-run this check")
     for tool, why in (("yarn", "vendor dependency installs"), ("esbuild", "sidecar rebuilds")):
         if shutil.which(tool):
             ok(f"{tool} on PATH ({why})")
         else:
-            warn(f"{tool} not on PATH (only needed for {why})",
-                 "enter the dev shell: `nix develop`")
+            warn(f"{tool} not on PATH (only needed for {why})", TOOLS_FIX)
 
 
 def check_gim() -> None:
     print("\n[4] Group Ironman tracker (GIMClient)")
+    onboard = "python scripts/gim_onboard.py"
     try:
         from osrs_math import GIMClient
-        from osrs_math.groupiron import DEFAULT_GROUP, DEFAULT_PLAYER
+        from osrs_math.groupiron import MissingCredentialsError
+    except Exception as e:
+        fail(f"osrs_math import failed: {e}", "see check [2]")
+        return
+    try:
         c = GIMClient()
+    except MissingCredentialsError:
+        fail("GIM credentials not configured",
+             "run `python setup.py` (safe for agents) — it opens the "
+             "interactive onboarding in a new terminal window; the USER enters "
+             "the group name, API token, and player RSN there, stored in the "
+             "OS credential store (never in code, files, or chat — an agent "
+             "must not collect the token itself). Headless/CI: set the "
+             "GIM_GROUP / GIM_TOKEN / GIM_PLAYER env vars. See SETUP.md step 3.")
+        return
+    try:
         data = c.fetch()
         ok(f"live fetch works — player '{data['username']}' "
-           f"(group '{DEFAULT_GROUP}', configured player '{DEFAULT_PLAYER}')")
+           f"(group '{c.group}', configured player '{c.player or '(first member)'}')")
     except Exception as e:
         fail(f"GIMClient live fetch failed: {e}",
-             "ask the user for their group name, group token (groupiron.men "
-             "group settings), and player RSN, then create "
-             "gim_credentials.json at the project root (see SETUP.md step 3). "
-             "Env vars GIM_GROUP / GIM_TOKEN / GIM_PLAYER also work.")
+             f"credentials are configured but the fetch failed — likely a wrong "
+             f"group/token/RSN or no network. Have the user re-run `{onboard}` "
+             "to correct them. See SETUP.md step 3.")
 
 
 def main() -> int:

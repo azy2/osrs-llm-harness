@@ -1,8 +1,8 @@
 """Tests for osrsdps — the DPS-calc sidecar client.
 
-Requires dps_calc/sidecar.bundle.mjs (build with dps_calc/build.sh) and node
-on PATH (flake.nix provides nodejs_22). Known values are pinned against the
-calc repo's own test suite (src/tests/calc/BasicRolls.test.ts).
+Requires dps_calc/sidecar.bundle.mjs (build with dps_calc/build.py, or the
+build.sh wrapper) and node on PATH. Known values are pinned against the calc
+repo's own test suite (src/tests/calc/BasicRolls.test.ts).
 """
 
 import shutil
@@ -70,18 +70,23 @@ class TestProtocol:
 
     def test_process_dies_with_parent(self):
         """The sidecar never outlives its parent: stdin EOF exits it."""
-        import subprocess, time
+        import subprocess, sys, time
+        from osrsdps._platform import pid_alive
         p = subprocess.Popen(
-            ["python3", "-c",
+            [sys.executable, "-c",
              "from osrsdps import DpsClient; c = DpsClient(); c.ping(); "
              "print(c._proc.pid, flush=True)"],
             stdout=subprocess.PIPE, text=True)
         child_pid = int(p.stdout.readline().strip())
         p.wait()  # parent exits without close()
-        time.sleep(1.0)
-        with pytest.raises(ProcessLookupError):
-            import os
-            os.kill(child_pid, 0)
+        # The orphaned sidecar exits once it notices stdin EOF; give it a moment.
+        # pid_alive() is the cross-platform liveness check from the OS interface
+        # (POSIX os.kill(pid, 0) / Windows OpenProcess) — no os.kill/ProcessLookupError
+        # assumptions here.
+        deadline = time.time() + 10
+        while time.time() < deadline and pid_alive(child_pid):
+            time.sleep(0.1)
+        assert not pid_alive(child_pid)
 
 
 class TestKnownValues:

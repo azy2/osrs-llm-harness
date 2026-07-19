@@ -226,12 +226,12 @@ Submodules: `probability`, `drops`, `collection`, `xp`, `ticks`, `jagex_interp`,
 
 ```python
 from osrs_math import GIMClient
-c = GIMClient()  # group/player: PocketRat
+c = GIMClient()  # credentials resolve from the OS credential store / env
 ```
 
 Live OSRS account data via the groupiron.men API. **Always check this before asking the user about stats, bank, or quests — you already have it.** Static lookups (item IDs → names, quest indices → names) load from `wiki_cache/items.json`, `wiki_cache/quests.json`, `wiki_cache/quest_order.txt`. The account fetch itself is **never cached** — every call is fresh.
 
-**Credentials**: group name, API token, and player RSN come from the gitignored `gim_credentials.json` at the project root (read by `osrs_math/groupiron.py` at import time and exposed as `DEFAULT_GROUP` / `DEFAULT_TOKEN` / `DEFAULT_PLAYER`). Env overrides: `GIM_GROUP` / `GIM_TOKEN` / `GIM_PLAYER`; per-call: `GIMClient(group=..., token=..., player=...)`. Onboarding a new user — ask them for all three values, then have them create the file (see **SETUP.md** step 3).
+**Credentials**: group name, API token, and player RSN live in the **OS credential store** (Windows Credential Manager / Linux Secret Service — see `osrs_math/credstore.py`). Resolution per field: `GIMClient(group=..., token=..., player=...)` args → `GIM_GROUP` / `GIM_TOKEN` / `GIM_PLAYER` env vars → the store (env vars are the headless/CI fallback — never a file). Onboarding a new user: **do not collect the token yourself — it must never enter your context.** Run `python setup.py` (project root — safe for agents): it opens the interactive onboarding in a **new terminal window** on the user's desktop, where they enter group/token/RSN directly (token hidden); it stores everything and live-verifies. Don't run `scripts/gim_onboard.py` from your own shell — it refuses without an interactive stdin. See **SETUP.md** step 3.
 
 **The bank only updates when the player opens their bank in-game.** If a search returns nothing or looks stale, mention it.
 
@@ -637,6 +637,14 @@ python3 /tmp/probe.py
 ```
 
 Reserve `python3 -c "one liner"` for genuinely trivial one-liners (no braces, quotes, or special characters).
+
+**On native Windows (no Nix dev shell):** there's no `nix develop`/direnv, so invoke
+the interpreter as `python` (the `python3` name is often a Microsoft Store stub) and
+use a real temp/scratch dir instead of `/tmp` (which doesn't exist) — e.g. `%TEMP%`
+or a project-local scratch file. The heredoc form is a POSIX-shell feature; in
+PowerShell/cmd, write the script to a file and run it. Everything else (the wiki
+client, math library, GIMClient, and the DPS sidecar) works identically — see the
+"Native Windows" section of SETUP.md.
 
 ---
 

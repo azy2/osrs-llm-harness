@@ -181,8 +181,9 @@ from .banking import (
     prayer_xp,
 )
 
-# groupiron (live player data)
-from .groupiron import GIMClient
+# groupiron (live player data); credentials come from the OS credential
+# store via credstore (see scripts/gim_onboard.py)
+from .groupiron import GIMClient, MissingCredentialsError
 
 __all__ = [
     # probability
@@ -230,7 +231,7 @@ __all__ = [
     "banked_xp", "banked_xp_from_drops", "banked_xp_simulated",
     "bone_xp_table", "libation_xp_table", "offering_methods", "prayer_xp",
     # groupiron
-    "GIMClient",
+    "GIMClient", "MissingCredentialsError",
 ]
 
 __version__ = "1.1.0"

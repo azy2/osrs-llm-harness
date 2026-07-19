@@ -150,35 +150,10 @@ _DIARY_TABLE = {
     },
 }
 
-# GIM credentials. Loaded from gim_credentials.json at the project root
-# (gitignored — see SETUP.md step 3 to create it). Environment variables
-# GIM_GROUP / GIM_TOKEN / GIM_PLAYER take precedence over the file; per-call
-# GIMClient(group=..., token=..., player=...) overrides both. The token is a
-# secret — keep it out of version control (the file is gitignored).
-CREDENTIALS_FILE = _CACHE_DIR.parent / "gim_credentials.json"
-
-
-def _load_credentials() -> dict[str, str]:
-    """Read gim_credentials.json. Returns {} if absent or malformed.
-
-    A malformed file emits a warning to stderr rather than crashing import —
-    the error surfaces at fetch() time with an actionable message.
-    """
-    if not CREDENTIALS_FILE.exists():
-        return {}
-    try:
-        with open(CREDENTIALS_FILE) as f:
-            data = json.load(f)
-        return {k: str(data.get(k, "")).strip() for k in ("group", "token", "player")}
-    except (json.JSONDecodeError, OSError) as e:
-        print(f"warning: could not parse {CREDENTIALS_FILE.name}: {e}", file=sys.stderr)
-        return {}
-
-
-_CREDS = _load_credentials()
-DEFAULT_GROUP = os.environ.get("GIM_GROUP") or _CREDS.get("group", "")
-DEFAULT_TOKEN = os.environ.get("GIM_TOKEN") or _CREDS.get("token", "")
-DEFAULT_PLAYER = os.environ.get("GIM_PLAYER") or _CREDS.get("player", "")
+# GIM credentials resolve per-field from: constructor args → GIM_GROUP /
+# GIM_TOKEN / GIM_PLAYER env vars → the OS credential store (populated by
+# `python setup.py` onboarding — see SETUP.md step 3). Never hardcode them
+# here or put them in a file: the token is a secret and this repo is public.
 
 # Skill order in GIM API (alphabetical)
 SKILL_ORDER = [
@@ -233,7 +208,7 @@ from .xp import level_for_xp
 
 
 def _load_json(path: Path) -> dict:
-    with open(path) as f:
+    with open(path, encoding="utf-8") as f:
         return json.load(f)
 
 
@@ -242,16 +217,54 @@ def _load_json(path: Path) -> dict:
 # ═══════════════════════════════════════════════════════════════════
 
 
+class MissingCredentialsError(RuntimeError):
+    """No GIM credentials found in args, environment, or the OS store."""
+
+    def __init__(self) -> None:
+        super().__init__(
+            "GIM credentials not configured. Run `python setup.py` (project "
+            "root; safe for agents to run) — it opens the interactive "
+            "onboarding in a new terminal window where the USER enters the "
+            "group name, API token, and player RSN; they go to the OS "
+            "credential store, never through code, files, or chat. "
+            "Headless/CI alternative: set the GIM_GROUP / GIM_TOKEN / "
+            "GIM_PLAYER env vars. See SETUP.md step 3."
+        )
+
+
+def _resolve_credentials(
+    group: str | None, token: str | None, player: str | None
+) -> tuple[str, str, str | None]:
+    """Fill each field from args → env → OS credential store.
+
+    ``group`` and ``token`` are required (raises
+    :class:`MissingCredentialsError` if unresolvable); ``player`` may be
+    ``None``, in which case :meth:`GIMClient.fetch` takes the group's first
+    member.
+    """
+    group = group or os.environ.get("GIM_GROUP") or None
+    token = token or os.environ.get("GIM_TOKEN") or None
+    player = player or os.environ.get("GIM_PLAYER") or None
+    if group is None or token is None or player is None:
+        from . import credstore
+        stored = credstore.load_gim_credentials() or {}
+        group = group or stored.get("group") or None
+        token = token or stored.get("token") or None
+        player = player or stored.get("player") or None
+    if group is None or token is None:
+        raise MissingCredentialsError()
+    return group, token, player
+
+
 class GIMClient:
     """Client for the Group Ironman Tracker API with English output."""
 
-    def __init__(self, group: str = DEFAULT_GROUP, token: str = DEFAULT_TOKEN,
-                 player: str = DEFAULT_PLAYER):
-        self.group = group
-        self.token = token
-        self.player = player
+    def __init__(self, group: str | None = None, token: str | None = None,
+                 player: str | None = None):
+        self.group, self.token, self.player = _resolve_credentials(
+            group, token, player)
         self._headers = {
-            "Authorization": token,
+            "Authorization": self.token,
             "User-Agent": "Mozilla/5.0 (osrs-tools/1.0)",
             "Accept": "application/json",
         }
@@ -272,16 +285,12 @@ class GIMClient:
             return json.loads(raw) if raw else None
 
     def fetch(self) -> dict:
-        """Fetch and parse group data. Always live — no caching."""
-        missing = [n for n, v in (("group", self.group), ("token", self.token),
-                                 ("player", self.player)) if not v]
-        if missing:
-            raise ValueError(
-                f"GIM credentials not configured (missing: {', '.join(missing)}). "
-                f"Create {CREDENTIALS_FILE.name} at the project root with your "
-                "group/token/player, or set GIM_GROUP/GIM_TOKEN/GIM_PLAYER env "
-                "vars. See SETUP.md step 3."
-            )
+        """Fetch and parse group data. Always live — no caching.
+
+        Credential presence is enforced at construction (``__init__`` raises
+        :class:`MissingCredentialsError`); ``player`` may legitimately be
+        empty — the first real group member is used.
+        """
         raw = self._fetch(
             f"/group/{self.group}/get-group-data",
             {"from_time": "2024-01-01T00:00:00Z"},
@@ -420,7 +429,7 @@ class GIMClient:
                 with urllib.request.urlopen(req, timeout=15) as resp:
                     self._diary_data = json.loads(resp.read().decode("utf-8"))
                 DIARY_DATA_FILE.parent.mkdir(parents=True, exist_ok=True)
-                with open(DIARY_DATA_FILE, "w") as f:
+                with open(DIARY_DATA_FILE, "w", encoding="utf-8") as f:
                     json.dump(self._diary_data, f, indent=1)
         return self._diary_data
 
@@ -502,7 +511,7 @@ class GIMClient:
         that are in the enum (seasonal quests).
         """
         if self._quest_order is None:
-            with open(QUEST_ORDER_FILE) as f:
+            with open(QUEST_ORDER_FILE, encoding="utf-8") as f:
                 self._quest_order = [int(x) for x in f.read().strip().split(",")]
         return self._quest_order
 
