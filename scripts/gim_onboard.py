@@ -152,7 +152,17 @@ def cmd_onboard(verify: bool) -> int:
             print(f"✓ Verified — resolved player '{data['username']}' "
                   f"in group '{group}'.")
 
-        credstore.save_gim_credentials(group, token, player)
+        try:
+            credstore.save_gim_credentials(group, token, player)
+        except credstore.SecretStoreError as e:
+            # E.g. secret-tool present but no keyring daemon (headless, WSL2,
+            # SSH session). Fail readably — do not traceback past --hold.
+            print(f"✗ Credentials verified OK, but storing them failed: {e}",
+                  file=sys.stderr)
+            print("  Your OS secret store isn't usable in this session. "
+                  "Fallback: set the GIM_GROUP / GIM_TOKEN / GIM_PLAYER env "
+                  "vars instead — see SETUP.md step 3.", file=sys.stderr)
+            return 1
         print(f"✓ Stored in the {store.name} "
               f"(service '{credstore.GIM_SERVICE}', account '{credstore.GIM_ACCOUNT}').")
         _env_override_warning()

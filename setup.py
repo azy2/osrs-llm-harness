@@ -23,6 +23,7 @@ import os
 import shutil
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
@@ -84,14 +85,32 @@ class LinuxTerminalLauncher(TerminalLauncher):
                 "no graphical session (DISPLAY/WAYLAND_DISPLAY unset), so a "
                 "terminal window can't be opened"
             )
+        failures: list[str] = []
+        found_any = False
         for term, exec_args in self._CANDIDATES:
-            if term and shutil.which(term):
-                subprocess.Popen(
-                    [term, *exec_args, *argv], cwd=str(cwd), start_new_session=True
-                )
+            if not term or not shutil.which(term):
+                continue
+            found_any = True
+            proc = subprocess.Popen(
+                [term, *exec_args, *argv], cwd=str(cwd), start_new_session=True
+            )
+            # Some emulators (gnome-terminal) hand off to a server process and
+            # exit 0 immediately — that's a successful launch. A fast NON-zero
+            # exit means the emulator rejected its arguments (exec-flag
+            # conventions differ, e.g. a $TERMINAL that dislikes -e) — fall
+            # through to the next candidate instead of claiming success.
+            time.sleep(1.0)
+            rc = proc.poll()
+            if rc is None or rc == 0:
                 return
-        tried = ", ".join(t for t, _ in self._CANDIDATES if t)
-        raise LaunchError(f"no known terminal emulator found (tried: {tried})")
+            failures.append(f"{term} (exit {rc})")
+        if failures:
+            raise LaunchError("terminal emulator(s) failed to launch: "
+                              + ", ".join(failures))
+        if not found_any:
+            tried = ", ".join(t for t, _ in self._CANDIDATES if t)
+            raise LaunchError(f"no known terminal emulator found (tried: {tried})")
+        raise LaunchError("could not launch a terminal emulator")
 
 
 def default_launcher() -> TerminalLauncher:

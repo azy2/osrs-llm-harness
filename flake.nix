@@ -23,6 +23,7 @@
             nodejs_22 # runs the DPS-calc sidecar (dps_calc/sidecar.bundle.mjs)
             esbuild   # rebuilds the sidecar bundle (dps_calc/build.sh)
             yarn      # vendor/osrs-dps-calc dependency installs
+            libsecret # secret-tool — OS credential store for GIM creds (osrs_math/credstore.py)
           ];
 
           shellHook = ''

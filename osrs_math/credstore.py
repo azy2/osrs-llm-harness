@@ -175,8 +175,9 @@ class SecretServiceStore(SecretStore):
         tool = shutil.which("secret-tool")
         if not tool:
             raise SecretStoreError(
-                "secret-tool not on PATH — install libsecret "
-                "(Debian/Ubuntu: `apt install libsecret-tools`; Nix: pkgs.libsecret). "
+                "secret-tool not on PATH — enter the dev shell (`nix develop`; "
+                "flake.nix provides libsecret) or install it directly "
+                "(Debian/Ubuntu: `apt install libsecret-tools`). "
                 "Headless machines can use the GIM_* env vars instead."
             )
         self._tool = tool

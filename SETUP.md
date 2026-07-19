@@ -97,8 +97,8 @@ Ironman Tracker plugin uses; **this is a secret**), and the **player RSN**
 
 Credentials live in the **OS credential store** — Windows Credential
 Manager on Windows, the Secret Service keyring (gnome-keyring / KWallet,
-via libsecret's `secret-tool`) on Linux — never in code, config files, or
-a chat transcript. Onboard with:
+via libsecret's `secret-tool`, which the Nix dev shell provides) on
+Linux — never in code, config files, or a chat transcript. Onboard with:
 
 ```sh
 python setup.py
