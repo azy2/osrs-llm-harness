@@ -1,0 +1,504 @@
+/**
+ * osrs-dps sidecar — headless JSON-lines interface to the OSRS Wiki DPS calculator.
+ *
+ * Protocol: one JSON request per line on stdin, one JSON response per line on
+ * stdout. Responses are `{ok: true, id, result}` or `{ok: false, id, error}`.
+ *
+ * Request types:
+ *   {type: 'ping'}
+ *   {type: 'lookup_equipment', query: string}
+ *   {type: 'lookup_monster', query: string}
+ *   {type: 'calc',    loadouts: PlayerSpec[], monster: MonsterSpec,
+ *    calcOpts?: {...}, include?: {details?: bool, hitDist?: bool}}
+ *   {type: 'reverse', loadouts: PlayerSpec[], monster: MonsterSpec, include?: {details?: bool}}
+ *   {type: 'ttk',     loadouts: PlayerSpec[], monster: MonsterSpec}
+ *   {type: 'compare', axes: {x: string, y: string}, loadouts: PlayerSpec[], monster: MonsterSpec}
+ *
+ * PlayerSpec (all fields optional; unspecified = empty maxed player, no gear):
+ *   name        string   loadout label
+ *   skills      {atk?, def?, hp?, magic?, prayer?, ranged?, str?, mining?, herblore?}  (default 99)
+ *   boosts      same keys as skills — raw boost deltas (default 0)
+ *   potions     string[] e.g. ['super combat', 'ranging potion'] — per-stat max with `boosts`
+ *   prayers     string[] e.g. ['piety', 'rigour'] (case-insensitive, spaces/underscores ignored)
+ *   spell       string|null  e.g. 'fire surge' (needed for powered staves / manual casting)
+ *   equipment   {slot: item} where slot ∈ head cape neck ammo weapon body shield legs
+ *               hands feet ring (alias: torso→body, boots→feet, gloves→hands) and item
+ *               is a name string ('Abyssal whip') or {name, version?, itemVars?}
+ *   style       string   combat style name, e.g. 'lash' (default: first style of weapon)
+ *   buffs       partial PlayerBuffs — onSlayerTask, inWilderness, kandarinDiary,
+ *               chargeSpell, markOfDarknessSpell, forinthrySurge, soulreaperStacks,
+ *               baAttackerLevel, chinchompaDistance, usingSunfireRunes
+ *   attackSpeed number  tick speed override (default: computed from weapon)
+ *
+ * MonsterSpec: {name, version?} or {id}; optional `inputs` (merged over defaults:
+ *   monsterCurrentHp, isFromCoxCm, toaInvocationLevel, toaPathLevel, partySize,
+ *   partyMaxCombatLevel, partySumMiningLevel, partyMaxHpLevel, defenceReductions).
+ *
+ * Build: see build.sh (esbuild bundle against vendor/osrs-dps-calc).
+ */
+
+import * as readline from 'node:readline';
+import merge from 'lodash.mergewith';
+import { EquipmentPiece, Player, PlayerEquipment, PlayerSkills } from '@/types/Player';
+import { Monster } from '@/types/Monster';
+import PlayerVsNPCCalc from '@/lib/PlayerVsNPCCalc';
+import NPCVsPlayerCalc from '@/lib/NPCVsPlayerCalc';
+import Comparator, { CompareXAxis, CompareYAxis } from '@/lib/Comparator';
+import { getMonsters, INITIAL_MONSTER_INPUTS } from '@/lib/Monsters';
+import { calculateAttackSpeed, calculateEquipmentBonusesFromGear } from '@/lib/Equipment';
+import { getCombatStylesForCategory, PotionMap } from '@/utils';
+import { EquipmentCategory } from '@/enums/EquipmentCategory';
+import { Prayer } from '@/enums/Prayer';
+import Potion from '@/enums/Potion';
+import { spells } from '@/types/Spell';
+import equipmentJson from '../vendor/osrs-dps-calc/cdn/json/equipment.json';
+
+const CALC_REV = '32815ff6cd2dfdd4fb6e17491f5cfdba7ba809d1';
+
+// ── Data ─────────────────────────────────────────────────────────────
+
+const equipment = equipmentJson as EquipmentPiece[];
+const monsters = getMonsters();
+
+// ── Lookup helpers ───────────────────────────────────────────────────
+
+function norm(s: string): string {
+  return s.toLowerCase().replace(/[_-]+/g, ' ').replace(/\s+/g, ' ').trim();
+}
+
+function findEquipment(name: string, version = ''): EquipmentPiece {
+  const q = norm(name);
+  const exact = equipment.filter((e) => norm(e.name) === q && (!version || e.version === version));
+  if (exact.length === 1) return exact[0];
+  if (exact.length > 1) {
+    // Versioned duplicates of the same item share (nearly) identical stats —
+    // prefer the canonical usable state rather than erroring:
+    //   '' (unversioned), Normal (lockables), Active (crystal), Charged
+    //   (powered gear), Undamaged (Barrows), Unpoisoned (poisonables), Locked.
+    const PREFERRED = ['', 'Normal', 'Active', 'Charged', 'Undamaged', 'Unpoisoned', 'Locked'];
+    for (const v of PREFERRED) {
+      const canonical = exact.find((e) => e.version === v);
+      if (canonical) return canonical;
+    }
+  }
+  const sub = equipment.filter((e) => norm(e.name).includes(q) && (!version || e.version === version));
+  const candidates = exact.length > 1 ? exact : sub;
+  if (candidates.length === 1) return candidates[0];
+  if (candidates.length === 0) {
+    throw new Error(`No equipment found for '${name}'${version ? ` version '${version}'` : ''}`);
+  }
+  const names = candidates.slice(0, 10).map((c) => `${c.name}${c.version ? ` (${c.version})` : ''}`).join(', ');
+  throw new Error(`Ambiguous equipment '${name}': ${candidates.length} matches (${names}${candidates.length > 10 ? ', ...' : ''}). Pass {name, version} to disambiguate.`);
+}
+
+function findMonster(spec: { name?: string, version?: string, id?: number }): Omit<Monster, 'inputs'> {
+  if (spec.id !== undefined) {
+    const byId = monsters.filter((m) => m.id === spec.id);
+    if (byId.length === 0) throw new Error(`No monster found for id ${spec.id}`);
+    if (byId.length === 1 || !spec.version) return byId[0];
+    const v = byId.find((m) => m.version === spec.version);
+    if (v) return v;
+  }
+  if (!spec.name) throw new Error("MonsterSpec requires 'name' or 'id'");
+  const q = norm(spec.name);
+  const exact = monsters.filter((m) => norm(m.name) === q && (!spec.version || m.version === spec.version));
+  const candidates = exact.length > 0 ? exact
+    : monsters.filter((m) => norm(m.name).includes(q) && (!spec.version || m.version === spec.version));
+  if (candidates.length === 0) throw new Error(`No monster found for '${spec.name}'`);
+  if (candidates.length === 1) return candidates[0];
+  if (!spec.version) {
+    // Prefer the 'Standard' version when one exists, else the first entry.
+    const std = candidates.find((m) => m.version === 'Standard');
+    return std ?? candidates[0];
+  }
+  const names = candidates.slice(0, 10).map((c) => `${c.name} (${c.version || 'no version'})`).join(', ');
+  throw new Error(`Ambiguous monster '${spec.name}': ${candidates.length} versions (${names}). Pass version to disambiguate.`);
+}
+
+// ── Enum name maps ───────────────────────────────────────────────────
+
+function enumByName<T extends object>(e: T, label: string): (name: string) => T[keyof T] {
+  return (name: string) => {
+    const q = norm(name).replace(/ /g, '_').toUpperCase();
+    if (q in e) {
+      return (e as Record<string, T[keyof T]>)[q];
+    }
+    // Also try matching the display name (e.g. PotionMap's 'Super combat').
+    throw new Error(`Unknown ${label} name: '${name}'. Expected one of: ${Object.keys(e).filter((k) => Number.isNaN(Number(k))).join(', ')}`);
+  };
+}
+
+const prayerByName = enumByName(Prayer, 'prayer');
+
+function potionByName(name: string): Potion {
+  const q = norm(name);
+  for (const [key, value] of Object.entries(PotionMap)) {
+    if (norm((value as { name: string }).name) === q) return Number(key) as Potion;
+  }
+  try {
+    return enumByName(Potion, 'potion')(name);
+  } catch {
+    throw new Error(`Unknown potion: '${name}'. Known potions: ${Object.values(PotionMap).map((p) => p.name).join(', ')}`);
+  }
+}
+
+function spellByNameFuzzy(name: string) {
+  const q = norm(name);
+  const exact = spells.filter((s) => norm(s.name) === q);
+  if (exact.length === 1) return exact[0];
+  const sub = spells.filter((s) => norm(s.name).includes(q));
+  if (sub.length === 1) return sub[0];
+  if (sub.length > 1) {
+    throw new Error(`Ambiguous spell '${name}': ${sub.slice(0, 10).map((s) => s.name).join(', ')}`);
+  }
+  throw new Error(`Unknown spell: '${name}'`);
+}
+
+// ── Player construction ──────────────────────────────────────────────
+
+const EQUIPMENT_SLOTS: (keyof PlayerEquipment)[] = [
+  'head', 'cape', 'neck', 'ammo', 'weapon', 'body', 'shield', 'legs', 'hands', 'feet', 'ring',
+];
+
+const SLOT_ALIASES: Record<string, keyof PlayerEquipment> = {
+  torso: 'body',
+  boots: 'feet',
+  gloves: 'hands',
+  helm: 'head',
+};
+
+const SKILL_KEYS: (keyof PlayerSkills)[] = ['atk', 'def', 'hp', 'magic', 'prayer', 'ranged', 'str', 'mining', 'herblore'];
+
+function emptyEquipment(): PlayerEquipment {
+  return {
+    head: null, cape: null, neck: null, ammo: null, weapon: null, body: null,
+    shield: null, legs: null, hands: null, feet: null, ring: null,
+  };
+}
+
+function emptyPlayer(name = 'Loadout 1'): Player {
+  return {
+    name,
+    style: getCombatStylesForCategory(EquipmentCategory.NONE)[0],
+    skills: {
+      atk: 99, def: 99, hp: 99, magic: 99, prayer: 99, ranged: 99, str: 99, mining: 99, herblore: 99,
+    },
+    boosts: {
+      atk: 0, def: 0, hp: 0, magic: 0, prayer: 0, ranged: 0, str: 0, mining: 0, herblore: 0,
+    },
+    equipment: emptyEquipment(),
+    attackSpeed: 4,
+    prayers: [],
+    bonuses: {
+      str: 0, ranged_str: 0, magic_str: 0, prayer: 0,
+    },
+    defensive: {
+      stab: 0, slash: 0, crush: 0, magic: 0, ranged: 0,
+    },
+    offensive: {
+      stab: 0, slash: 0, crush: 0, magic: 0, ranged: 0,
+    },
+    buffs: {
+      potions: [],
+      onSlayerTask: false,
+      inWilderness: false,
+      kandarinDiary: false,
+      chargeSpell: false,
+      markOfDarknessSpell: false,
+      forinthrySurge: false,
+      soulreaperStacks: 0,
+      baAttackerLevel: 0,
+      chinchompaDistance: 4,
+      usingSunfireRunes: false,
+    },
+    spell: null,
+  };
+}
+
+type EquipmentSpec = string | { name: string, version?: string, itemVars?: EquipmentPiece['itemVars'] };
+
+interface PlayerSpec {
+  name?: string;
+  skills?: Partial<PlayerSkills>;
+  boosts?: Partial<PlayerSkills>;
+  potions?: string[];
+  prayers?: string[];
+  spell?: string | null;
+  equipment?: Partial<Record<string, EquipmentSpec>>;
+  style?: string;
+  buffs?: Partial<Player['buffs']>;
+  attackSpeed?: number;
+}
+
+function buildPlayer(spec: PlayerSpec, monster: Monster): Player {
+  const p = emptyPlayer(spec.name);
+
+  if (spec.skills) {
+    for (const k of SKILL_KEYS) {
+      if (spec.skills[k] !== undefined) p.skills[k] = spec.skills[k]!;
+    }
+  }
+
+  if (spec.equipment) {
+    for (const [rawSlot, itemSpec] of Object.entries(spec.equipment)) {
+      if (itemSpec === null || itemSpec === undefined) continue;
+      const slotName = norm(rawSlot);
+      const slot = (SLOT_ALIASES[slotName] ?? slotName) as keyof PlayerEquipment;
+      if (!EQUIPMENT_SLOTS.includes(slot)) {
+        throw new Error(`Unknown equipment slot '${rawSlot}'. Slots: ${EQUIPMENT_SLOTS.join(', ')} (aliases: ${Object.keys(SLOT_ALIASES).join(', ')})`);
+      }
+      const item = typeof itemSpec === 'string'
+        ? findEquipment(itemSpec)
+        : findEquipment(itemSpec.name, itemSpec.version ?? '');
+      p.equipment[slot] = itemSpec && typeof itemSpec === 'object' && itemSpec.itemVars
+        ? { ...item, itemVars: itemSpec.itemVars }
+        : item;
+    }
+  }
+
+  if (spec.prayers) p.prayers = spec.prayers.map(prayerByName);
+  if (spec.spell) p.spell = spellByNameFuzzy(spec.spell);
+  if (spec.buffs) p.buffs = merge({}, p.buffs, spec.buffs);
+
+  // Potions: per-stat max of calculateFn deltas, then max with explicit boosts.
+  const potions = (spec.potions ?? []).map(potionByName);
+  p.buffs.potions = potions;
+  const boosts: PlayerSkills = {
+    atk: 0, def: 0, hp: 0, magic: 0, prayer: 0, ranged: 0, str: 0, mining: 0, herblore: 0,
+  };
+  for (const pot of potions) {
+    const deltas = PotionMap[pot].calculateFn(p.skills);
+    for (const [k, v] of Object.entries(deltas)) {
+      const key = k as keyof PlayerSkills;
+      if (v! > boosts[key]) boosts[key] = v!;
+    }
+  }
+  if (spec.boosts) {
+    for (const k of SKILL_KEYS) {
+      if (spec.boosts[k] !== undefined) boosts[k] = Math.max(boosts[k], spec.boosts[k]!);
+    }
+  }
+  p.boosts = boosts;
+
+  // Computed stats from gear (unless the caller overrode them — not currently
+  // part of the spec, but calculate* needs a fully-formed player first).
+  const calculated = calculateEquipmentBonusesFromGear(p, monster);
+  p.bonuses = calculated.bonuses;
+  p.offensive = calculated.offensive;
+  p.defensive = calculated.defensive;
+
+  // Combat style: default to the first style of the weapon's category, else
+  // fuzzy-match the requested style name against the available styles.
+  const category = p.equipment.weapon?.category ?? EquipmentCategory.NONE;
+  const styles = getCombatStylesForCategory(category);
+  if (spec.style) {
+    const q = norm(spec.style);
+    const match = styles.find((s) => norm(s.name).includes(q) || norm(s.type).includes(q));
+    if (!match) {
+      throw new Error(`No style matching '${spec.style}' for weapon category '${category}'. Available: ${styles.map((s) => s.name).join(', ')}`);
+    }
+    p.style = match;
+  } else {
+    p.style = styles[0];
+  }
+
+  p.attackSpeed = spec.attackSpeed ?? calculateAttackSpeed(p, monster);
+  return p;
+}
+
+function buildMonster(spec: { name?: string, version?: string, id?: number, inputs?: Partial<Monster['inputs']> }): Monster {
+  const base = findMonster(spec);
+  const monster = merge({}, base, { inputs: INITIAL_MONSTER_INPUTS }) as Monster;
+  if (spec.inputs) monster.inputs = merge({}, monster.inputs, spec.inputs);
+  monster.inputs.monsterCurrentHp = monster.inputs.monsterCurrentHp || monster.skills.hp;
+  return monster;
+}
+
+// ── Calc execution ───────────────────────────────────────────────────
+
+function calcOne(p: Player, monster: Monster, calcOpts: Record<string, unknown>, include: Record<string, unknown>) {
+  const calc = new PlayerVsNPCCalc(p, monster, {
+    loadoutName: p.name || 'loadout',
+    detailedOutput: Boolean(include.details),
+    disableMonsterScaling: Boolean(calcOpts.disableMonsterScaling),
+    usingSpecialAttack: Boolean(calcOpts.usingSpecialAttack),
+  });
+  const specCalc = calc.getSpecCalc();
+  const result: Record<string, unknown> = {
+    name: p.name,
+    maxHit: calc.getDistribution().getMax(),
+    expectedHit: calc.getDistribution().getExpectedDamage(),
+    maxAttackRoll: calc.getMaxAttackRoll(),
+    npcDefRoll: calc.getNPCDefenceRoll(),
+    accuracy: calc.getHitChance(),
+    dps: calc.getDps(),
+    ttkSeconds: calc.getTtk(),
+    attackSpeedTicks: p.attackSpeed,
+    userIssues: calc.userIssues,
+  };
+  if (include.hitDist) {
+    result.hitDist = calc.getDistribution().asHistogram(Boolean(calcOpts.hitDistHideMisses));
+  }
+  if (include.details) result.details = calc.details;
+  if (specCalc) {
+    result.spec = {
+      accuracy: specCalc.getHitChance(),
+      maxHit: specCalc.getMax(),
+      expectedHit: specCalc.getExpectedDamage(),
+      momentDps: specCalc.getDps(),
+      fullDps: specCalc.getSpecDps(),
+    };
+    if (include.hitDist) {
+      (result.spec as Record<string, unknown>).hitDist = specCalc.getDistribution().asHistogram(Boolean(calcOpts.hitDistHideMisses));
+    }
+    if (include.details) (result.spec as Record<string, unknown>).details = specCalc.details;
+  }
+  return result;
+}
+
+function reverseOne(p: Player, monster: Monster, calcOpts: Record<string, unknown>, include: Record<string, unknown>) {
+  const calc = new NPCVsPlayerCalc(p, monster, {
+    loadoutName: p.name || 'loadout',
+    detailedOutput: Boolean(include.details),
+    disableMonsterScaling: Boolean(calcOpts.disableMonsterScaling),
+  });
+  const result: Record<string, unknown> = {
+    name: p.name,
+    npcMaxHit: calc.getDistribution().getMax(),
+    npcMaxAttackRoll: calc.getNPCMaxAttackRoll(),
+    npcAccuracy: calc.getHitChance(),
+    npcDps: calc.getDps(),
+    playerDefRoll: calc.getPlayerDefenceRoll(),
+    avgDmgTaken: calc.getAverageDamageTaken(),
+    userIssues: calc.userIssues,
+  };
+  if (include.details) result.npcDetails = calc.details;
+  return result;
+}
+
+const X_AXIS: Record<string, CompareXAxis> = Object.fromEntries(
+  Object.keys(CompareXAxis).filter((k) => Number.isNaN(Number(k))).map((k) => [norm(k).replace(/ /g, '_'), (CompareXAxis as unknown as Record<string, CompareXAxis>)[k]]),
+);
+const Y_AXIS: Record<string, CompareYAxis> = Object.fromEntries(
+  Object.keys(CompareYAxis).filter((k) => Number.isNaN(Number(k))).map((k) => [norm(k).replace(/ /g, '_'), (CompareYAxis as unknown as Record<string, CompareYAxis>)[k]]),
+);
+
+// ── Request dispatch ─────────────────────────────────────────────────
+
+function buildLoadouts(specs: PlayerSpec[], monster: Monster): Player[] {
+  return specs.map((s, i) => {
+    const p = buildPlayer(s, monster);
+    if (!p.name || p.name === 'Loadout 1') p.name = s.name ?? `Loadout ${i + 1}`;
+    return p;
+  });
+}
+
+function handle(req: Record<string, any>): unknown {
+  switch (req.type) {
+    case 'ping':
+      return { status: 'pong', calcRev: CALC_REV };
+
+    case 'lookup_equipment': {
+      const q = norm(String(req.query ?? ''));
+      const matches = equipment
+        .filter((e) => norm(e.name).includes(q))
+        .slice(0, Number(req.limit ?? 15))
+        .map((e) => ({
+          id: e.id, name: e.name, version: e.version, slot: e.slot, category: e.category, speed: e.speed,
+        }));
+      return { matches };
+    }
+
+    case 'lookup_monster': {
+      const q = norm(String(req.query ?? ''));
+      const matches = monsters
+        .filter((m) => norm(m.name).includes(q))
+        .slice(0, Number(req.limit ?? 15))
+        .map((m) => ({
+          id: m.id, name: m.name, version: m.version, combat: m.skills, attributes: m.attributes,
+        }));
+      return { matches };
+    }
+
+    case 'calc':
+    case 'reverse':
+    case 'ttk': {
+      if (!req.monster) throw new Error("request requires 'monster'");
+      if (!Array.isArray(req.loadouts) || req.loadouts.length === 0) {
+        throw new Error("request requires 'loadouts' (non-empty array of PlayerSpec)");
+      }
+      const monster = buildMonster(req.monster);
+      const loadouts = buildLoadouts(req.loadouts, monster);
+      const calcOpts = req.calcOpts ?? {};
+      const include = req.include ?? {};
+      const results = loadouts.map((p) => {
+        if (req.type === 'calc') return calcOne(p, monster, calcOpts, include);
+        if (req.type === 'reverse') return reverseOne(p, monster, calcOpts, include);
+        const calc = new PlayerVsNPCCalc(p, monster, { loadoutName: p.name || 'loadout' });
+        return {
+          name: p.name,
+          ttkSecondsExpected: calc.getTtk(),
+          ttkDistSeconds: Object.fromEntries(calc.getTtkDistribution()),
+        };
+      });
+      return {
+        monster: { id: monster.id, name: monster.name, version: monster.version, hp: monster.inputs.monsterCurrentHp },
+        results,
+      };
+    }
+
+    case 'compare': {
+      if (!req.axes?.x || !req.axes?.y) throw new Error("compare requires axes: {x, y}");
+      const x = X_AXIS[norm(String(req.axes.x)).replace(/ /g, '_')];
+      const y = Y_AXIS[norm(String(req.axes.y)).replace(/ /g, '_')];
+      if (x === undefined) throw new Error(`Unknown compare x axis '${req.axes.x}'. Options: ${Object.keys(X_AXIS).join(', ')}`);
+      if (y === undefined) throw new Error(`Unknown compare y axis '${req.axes.y}'. Options: ${Object.keys(Y_AXIS).join(', ')}`);
+      const monster = buildMonster(req.monster);
+      const loadouts = buildLoadouts(req.loadouts, monster);
+      const comparator = new Comparator(loadouts, monster, x, y);
+      const [entries, domainMax] = comparator.getEntries();
+      return { entries, domainMax };
+    }
+
+    default:
+      throw new Error(`Unknown request type '${req.type}'. Types: ping, lookup_equipment, lookup_monster, calc, reverse, ttk, compare`);
+  }
+}
+
+// ── Main loop ────────────────────────────────────────────────────────
+
+// Idle self-timeout: the process exits after DPS_SIDECAR_IDLE_MS with no
+// requests (default 10 min; 0 disables). The parent dying already kills us
+// via stdin EOF — this bounds lifetime when the parent lingers (REPLs,
+// notebooks, forgotten sessions).
+const IDLE_TIMEOUT_MS = Number(process.env.DPS_SIDECAR_IDLE_MS ?? 10 * 60 * 1000);
+let idleTimer: NodeJS.Timeout | null = null;
+function bumpIdleTimer(): void {
+  if (idleTimer) clearTimeout(idleTimer);
+  if (IDLE_TIMEOUT_MS > 0) {
+    idleTimer = setTimeout(() => process.exit(0), IDLE_TIMEOUT_MS);
+    if (idleTimer.unref) idleTimer.unref();
+  }
+}
+bumpIdleTimer();
+
+const rl = readline.createInterface({ input: process.stdin, terminal: false });
+
+rl.on('line', (line: string) => {
+  bumpIdleTimer();
+  const trimmed = line.trim();
+  if (!trimmed) return;
+  let req: Record<string, any>;
+  try {
+    req = JSON.parse(trimmed);
+  } catch (e) {
+    process.stdout.write(`${JSON.stringify({ ok: false, error: `Invalid JSON: ${(e as Error).message}` })}\n`);
+    return;
+  }
+  try {
+    const result = handle(req);
+    process.stdout.write(`${JSON.stringify({ ok: true, id: req.id ?? null, result })}\n`);
+  } catch (e) {
+    process.stdout.write(`${JSON.stringify({ ok: false, id: req.id ?? null, error: (e as Error).message })}\n`);
+  }
+});

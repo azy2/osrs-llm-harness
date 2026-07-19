@@ -1,0 +1,196 @@
+"""Tests for osrsdps — the DPS-calc sidecar client.
+
+Requires dps_calc/sidecar.bundle.mjs (build with dps_calc/build.sh) and node
+on PATH (flake.nix provides nodejs_22). Known values are pinned against the
+calc repo's own test suite (src/tests/calc/BasicRolls.test.ts).
+"""
+
+import shutil
+
+import pytest
+
+from osrsdps import DpsClient, DpsError
+
+pytestmark = pytest.mark.skipif(
+    not shutil.which("node"),
+    reason="node not on PATH (enter the dev shell)",
+)
+
+
+@pytest.fixture(scope="module")
+def dps():
+    with DpsClient() as c:
+        yield c
+
+
+class TestProtocol:
+    def test_ping(self, dps):
+        r = dps.ping()
+        assert r["status"] == "pong"
+        assert "calcRev" in r
+
+    def test_lookup_equipment(self, dps):
+        matches = dps.lookup_equipment("abyssal whip")
+        names = [m["name"] for m in matches]
+        assert "Abyssal whip" in names
+        assert all(m["slot"] == "weapon" for m in matches)
+
+    def test_lookup_monster(self, dps):
+        matches = dps.lookup_monster("vorkath")
+        assert any(m["name"] == "Vorkath" for m in matches)
+
+    def test_unknown_equipment_raises(self, dps):
+        with pytest.raises(DpsError, match="No equipment found"):
+            dps.dps("Abyssal demon", equipment={"weapon": "Banana sword"})
+
+    def test_unknown_slot_raises(self, dps):
+        with pytest.raises(DpsError, match="Unknown equipment slot"):
+            dps.dps("Abyssal demon", equipment={"earring": "Abyssal whip"})
+
+    def test_client_recovers_from_dead_process(self, dps):
+        dps._proc.kill()
+        r = dps.ping()
+        assert r["status"] == "pong"
+
+    def test_idle_timeout_self_exit_and_respawn(self):
+        import time
+        with DpsClient(idle_ms=600) as c:
+            assert c.ping()["status"] == "pong"
+            time.sleep(1.5)
+            assert c._proc.poll() is not None  # sidecar self-terminated
+            assert c.ping()["status"] == "pong"  # transparently respawned
+
+    def test_one_shot_mode(self):
+        with DpsClient(persistent=False) as c:
+            assert c.ping()["status"] == "pong"
+            assert c._proc is None  # killed immediately after the call
+            r = c.dps("Abyssal demon", equipment={"weapon": "Abyssal whip"})
+            assert r["dps"] > 0
+            assert c._proc is None
+
+    def test_process_dies_with_parent(self):
+        """The sidecar never outlives its parent: stdin EOF exits it."""
+        import subprocess, time
+        p = subprocess.Popen(
+            ["python3", "-c",
+             "from osrsdps import DpsClient; c = DpsClient(); c.ping(); "
+             "print(c._proc.pid, flush=True)"],
+            stdout=subprocess.PIPE, text=True)
+        child_pid = int(p.stdout.readline().strip())
+        p.wait()  # parent exits without close()
+        time.sleep(1.0)
+        with pytest.raises(ProcessLookupError):
+            import os
+            os.kill(child_pid, 0)
+
+
+class TestKnownValues:
+    """Pinned against vendor/osrs-dps-calc/src/tests/calc/BasicRolls.test.ts."""
+
+    def test_whip_l1(self, dps):
+        r = dps.dps("Abyssal demon", skills={"atk": 1, "str": 1},
+                    equipment={"weapon": "Abyssal whip"})
+        assert r["maxAttackRoll"] == 1752
+        assert r["maxHit"] == 2
+
+    def test_whip_l99(self, dps):
+        r = dps.dps("Abyssal demon", skills={"atk": 99, "str": 99},
+                    equipment={"weapon": "Abyssal whip"})
+        assert r["maxAttackRoll"] == 16060
+        assert r["maxHit"] == 24
+
+    def test_bow_of_faerdhinen_l99(self, dps):
+        r = dps.dps("Abyssal demon", skills={"ranged": 99},
+                    equipment={"weapon": "Bow of faerdhinen"})
+        assert r["maxAttackRoll"] == 21120
+        assert r["maxHit"] == 29
+
+    def test_trident_l99(self, dps):
+        r = dps.dps("Abyssal demon", skills={"magic": 99},
+                    equipment={"weapon": "Trident of the seas"})
+        assert r["maxAttackRoll"] == 8690
+        assert r["maxHit"] == 28
+
+
+class TestFeatures:
+    def test_prayer_and_potion_raise_dps(self, dps):
+        base = dps.dps("Abyssal demon", skills={"atk": 80, "str": 82},
+                       equipment={"weapon": "Abyssal whip"})
+        piety = dps.dps("Abyssal demon", skills={"atk": 80, "str": 82},
+                        prayers=["piety"], equipment={"weapon": "Abyssal whip"})
+        potted = dps.dps("Abyssal demon", skills={"atk": 80, "str": 82},
+                         prayers=["piety"], potions=["super combat"],
+                         equipment={"weapon": "Abyssal whip"})
+        assert piety["dps"] > base["dps"]
+        assert potted["dps"] > piety["dps"]
+        assert potted["maxHit"] > base["maxHit"]
+
+    def test_versioned_items_canonicalize(self, dps):
+        # Fighter torso (Broken/Locked/Normal), Verac's plateskirt (0..100/Undamaged)
+        r = dps.dps("Abyssal demon", skills={"atk": 80, "str": 82},
+                    equipment={"weapon": "Abyssal whip", "body": "Fighter torso",
+                               "legs": "Verac's plateskirt"})
+        assert r["dps"] > 0
+
+    def test_slot_alias_torso(self, dps):
+        r = dps.dps("Abyssal demon", equipment={"weapon": "Abyssal whip",
+                                                "torso": "Fighter torso"})
+        assert r["dps"] > 0
+
+    def test_slayer_helm_on_task(self, dps):
+        off = dps.dps("Abyssal demon", equipment={"weapon": "Abyssal whip",
+                                                  "head": "Slayer helmet (i)"})
+        on = dps.dps("Abyssal demon", equipment={"weapon": "Abyssal whip",
+                                                 "head": "Slayer helmet (i)"},
+                     buffs={"onSlayerTask": True})
+        assert on["dps"] > off["dps"]
+
+    def test_monster_name_version_syntax(self, dps):
+        r = dps.dps("Abyssal demon#Standard", equipment={"weapon": "Abyssal whip"})
+        assert r["dps"] > 0
+
+    def test_reverse(self, dps):
+        r = dps.reverse({"skills": {"def": 75, "hp": 80},
+                         "equipment": {"body": "Fighter torso"}},
+                        {"name": "Abyssal demon"})
+        row = r["results"][0]
+        assert row["npcMaxHit"] > 0
+        assert 0 < row["npcAccuracy"] < 1
+        assert row["npcDps"] > 0
+
+    def test_ttk_distribution(self, dps):
+        r = dps.ttk({"skills": {"atk": 80, "str": 82}, "prayers": ["piety"],
+                     "equipment": {"weapon": "Abyssal whip"}},
+                    {"name": "Abyssal demon"})
+        row = r["results"][0]
+        total_p = sum(row["ttkDistSeconds"].values())
+        assert abs(total_p - 1.0) < 0.01
+        assert row["ttkSecondsExpected"] > 0
+
+    def test_compare_sweep(self, dps):
+        r = dps.compare("player_strength_level", "player_dps",
+                        {"skills": {"atk": 99}, "equipment": {"weapon": "Abyssal whip"}},
+                        {"name": "Abyssal demon"})
+        assert len(r["entries"]) > 10
+        # Entries are {name: xValue, "<loadout>": yValue}; DPS non-decreasing in str
+        ys = [float(e["Loadout 1"]) for e in r["entries"]]
+        assert ys == sorted(ys)
+
+    def test_include_details(self, dps):
+        r = dps.dps("Abyssal demon", equipment={"weapon": "Abyssal whip"},
+                    include={"details": True})
+        assert "details" in r
+        assert len(r["details"]) > 0
+
+    def test_summary(self, dps):
+        r = dps.dps("Abyssal demon", equipment={"weapon": "Abyssal whip"})
+        s = DpsClient.summary(r)
+        assert "max hit" in s and "DPS" in s
+
+
+class TestGimIntegration:
+    def test_from_gim_live(self, dps):
+        """Live GIM skills flow into the calc (network)."""
+        r = dps.from_gim("Abyssal demon", equipment={"weapon": "Abyssal whip"})
+        assert r["dps"] > 0
+        assert r["maxHit"] > 0

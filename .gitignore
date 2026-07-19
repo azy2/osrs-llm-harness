@@ -1,0 +1,24 @@
+# Python
+__pycache__/
+*.pyc
+.pytest_cache/
+
+# Nix direnv
+.direnv/
+
+# Group Ironman credentials (per-user secret — never commit; see SETUP.md step 3)
+gim_credentials.json
+
+# Wiki API response cache (regenerable; keep only the hand-curated data files)
+wiki_cache/api_*
+
+# Personal scripts — kept local, not part of the library
+blood_moon_calc.py
+craft.py
+herb.py
+plot_chins.py
+red_chins_vs_ranged.png
+
+# DPS calc vendor repo + node artifacts (regenerable — see dps_calc/build.sh)
+vendor/
+dps_calc/sidecar.bundle.mjs
