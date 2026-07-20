@@ -6,7 +6,9 @@ __pycache__/
 # Nix direnv
 .direnv/
 
-# Group Ironman credentials (per-user secret — never commit; see SETUP.md step 3)
+# Legacy GIM credentials file — no longer read (credentials live in the OS
+# credential store; see SETUP.md step 3). Kept ignored so a leftover copy
+# from an older checkout can never be committed: it holds a secret token.
 gim_credentials.json
 
 # Wiki API response cache (regenerable; keep only the hand-curated data files)
@@ -22,3 +24,11 @@ red_chins_vs_ranged.png
 # DPS calc vendor repo + node artifacts (regenerable — see dps_calc/build.sh)
 vendor/
 dps_calc/sidecar.bundle.mjs
+
+# Agent / assistant local state — never commit. Claude Code stores its memory
+# outside the repo tree by default; this is a defensive guard in case a memory
+# file, scratch note, or session log is ever copied into the working tree.
+.claude/
+CLAUDE.local.md
+memory/
+*.memory.md

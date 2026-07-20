@@ -672,12 +672,13 @@ class TestGIMClient:
             {"name": "SomeoneElse", "skills": [0] * 23},
             {"name": "pocketrat", "skills": [13034431] + [0] * 22},  # case-insensitive
         ]
-        c = GIMClient(player="PocketRat")
+        # Dummy group/token: this test must pass with no credentials configured.
+        c = GIMClient(group="g", token="t", player="PocketRat")
         c._fetch = lambda *a, **kw: raw
         assert c.fetch()["username"] == "pocketrat"
         # No match → explicit error naming the player
         import pytest as _pt
-        c2 = GIMClient(player="Nobody")
+        c2 = GIMClient(group="g", token="t", player="Nobody")
         c2._fetch = lambda *a, **kw: raw
         with _pt.raises(ValueError, match="Nobody"):
             c2.fetch()
@@ -756,11 +757,21 @@ class TestGIMClient:
             assert r in out
 
     def test_diary_region_query_lists_incomplete_tasks_live(self):
-        """A region query lists incomplete task labels for non-complete tiers."""
+        """A region query lists incomplete task labels for non-complete tiers.
+
+        Account-agnostic: picks a region the summary shows as incomplete
+        (asserting a fixed region would couple the test to one player's
+        progress).
+        """
+        import pytest as _pt
         c = m.GIMClient()
-        # Lumbridge has Easy/Medium/Hard done but Elite incomplete for this acct.
-        out = c.diary("lum")
-        assert "Lumbridge & Draynor" in out
-        assert "Elite:" in out
-        # incomplete Elite tasks are bulleted
+        summary = c.diary()
+        # Region lines are "  {region:24} {✓/✗ marks}"; ✗ marks an incomplete tier.
+        line = next((ln for ln in summary.splitlines()[1:] if "✗" in ln), None)
+        if line is None:
+            _pt.skip("account has every diary tier complete — nothing to list")
+        region = line[:26].strip()
+        out = c.diary(region)
+        assert region in out
+        # incomplete tasks are bulleted by label
         assert "•" in out

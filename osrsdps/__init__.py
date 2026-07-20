@@ -36,11 +36,10 @@ from __future__ import annotations
 
 import json
 import os
-import select
-import shutil
-import subprocess
 import threading
 from pathlib import Path
+
+from ._platform import DpsError, make_channel
 
 _BUNDLE = Path(__file__).resolve().parent.parent / "dps_calc" / "sidecar.bundle.mjs"
 
@@ -51,9 +50,9 @@ _GIM_SKILL_MAP = {
     "Mining": "mining", "Herblore": "herblore",
 }
 
-
-class DpsError(Exception):
-    """A request failed on the sidecar (bad input, unknown item, etc.)."""
+# ``DpsError`` and the OS-specific transport live in ._platform; re-exported here
+# so ``from osrsdps import DpsError`` and the public API are unchanged.
+__all__ = ["DpsClient", "DpsError"]
 
 
 class DpsClient:
@@ -79,45 +78,28 @@ class DpsClient:
         self._timeout = timeout
         self._idle_ms = idle_ms
         self._persistent = persistent
-        self._proc: subprocess.Popen | None = None
+        # All OS-specific process I/O (spawn/send/read-with-timeout/kill) lives
+        # behind this channel; DpsClient itself contains no platform branching.
+        self._channel = make_channel(self._bundle, self._node, self._idle_ms)
         self._lock = threading.Lock()
 
     # ── process management ───────────────────────────────────────────
 
+    @property
+    def _proc(self):
+        """The underlying sidecar process, or ``None``. Real process I/O goes
+        through ``self._channel``; this is kept for introspection/tests."""
+        return self._channel._proc
+
     def _spawn(self) -> None:
-        self.close()
-        if not self._bundle.exists():
-            raise DpsError(
-                f"Sidecar bundle not found at {self._bundle}. Build it with "
-                f"dps_calc/build.sh (requires vendor/osrs-dps-calc — see AGENTS.md)."
-            )
-        node = shutil.which(self._node)
-        if not node:
-            raise DpsError(
-                f"'{self._node}' not found on PATH. Enter the dev shell "
-                f"(direnv/nix develop) — flake.nix provides nodejs_22."
-            )
-        self._proc = subprocess.Popen(
-            [node, str(self._bundle)],
-            stdin=subprocess.PIPE,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.DEVNULL,
-            text=True,
-            bufsize=1,
-            env={**os.environ, "DPS_SIDECAR_IDLE_MS": str(self._idle_ms)},
-        )
+        self._channel.spawn()
 
     def _ensure(self) -> None:
-        if self._proc is None or self._proc.poll() is not None:
-            self._spawn()
+        if not self._channel.is_alive():
+            self._channel.spawn()
 
     def close(self) -> None:
-        if self._proc is not None:
-            try:
-                self._proc.kill()
-            except Exception:
-                pass
-            self._proc = None
+        self._channel.kill()
 
     def __enter__(self) -> "DpsClient":
         return self
@@ -134,20 +116,17 @@ class DpsClient:
         if self._persistent:
             self._ensure()
         else:
-            self._spawn()
-        assert self._proc is not None and self._proc.stdin and self._proc.stdout
-        self._proc.stdin.write(json.dumps(request) + "\n")
-        self._proc.stdin.flush()
+            self._channel.spawn()
+        self._channel.send(request)
         # Wait for the response line with a timeout (TTK distributions on big
         # HP pools can take a few seconds).
-        fd = self._proc.stdout.fileno()
-        ready, _, _ = select.select([fd], [], [], self._timeout)
-        if not ready:
+        try:
+            line = self._channel.read_line(self._timeout)
+        except TimeoutError:
             self.close()
             raise DpsError(f"Sidecar timed out after {self._timeout}s on request type "
                            f"'{request.get('type')}'")
-        line = self._proc.stdout.readline()
-        if not line:
+        if line is None:
             raise DpsError("Sidecar closed stdout unexpectedly")
         resp = json.loads(line)
         if not resp.get("ok"):

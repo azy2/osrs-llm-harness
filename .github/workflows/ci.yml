@@ -1,0 +1,58 @@
+name: CI
+
+# Proves the harness builds and runs the DPS sidecar natively on BOTH Linux and
+# Windows. Network- and credential-dependent tests (live GIM, live wiki) are 
+# intentionally excluded.
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  test:
+    name: test (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+
+    env:
+      CALC_REV: 32815ff6cd2dfdd4fb6e17491f5cfdba7ba809d1
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Install Python deps
+        run: python -m pip install --upgrade pip numpy scipy pytest
+
+      - name: Install JS build tools
+        run: npm install -g yarn esbuild
+
+      # Vendor the DPS calc at the pinned rev (the sidecar bundles its game data).
+      # bash is available on all three runners (git-bash on Windows).
+      - name: Vendor osrs-dps-calc
+        shell: bash
+        run: |
+          git clone https://github.com/weirdgloop/osrs-dps-calc vendor/osrs-dps-calc
+          cd vendor/osrs-dps-calc
+          git checkout "$CALC_REV"
+          yarn install --frozen-lockfile
+
+      - name: Build the sidecar (cross-platform build.py)
+        run: python dps_calc/build.py
+
+      # The OS-interface surface: sidecar spawn/read-with-timeout/kill/liveness and
+      # the pinned known-value DPS calcs, on this OS. "not Gim" skips the live
+      # groupiron.men integration test (needs network + per-user credentials).
+      - name: Run DPS sidecar tests
+        run: python -m pytest tests/test_osrsdps.py -k "not Gim" -v

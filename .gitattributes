@@ -1,0 +1,11 @@
+# Normalize line endings so files edited on Windows stay Unix-clean in the repo.
+* text=auto eol=lf
+
+# Shell scripts MUST be LF — a CRLF shebang line (`#!/usr/bin/env bash\r`) fails
+# on Linux/macOS. build.sh is edited cross-platform, so pin it explicitly.
+*.sh   text eol=lf
+*.py   text eol=lf
+*.mts  text eol=lf
+
+# Binary assets — never touch.
+*.png  binary

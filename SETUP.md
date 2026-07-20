@@ -6,6 +6,27 @@ one, and ask the user for anything you can't do yourself** (don't guess
 credentials, don't install things silently — propose the fix and let the
 user confirm).
 
+## Platform: Linux/macOS (Nix) vs native Windows
+
+The project runs on both. The toolchain is provisioned differently per OS, but
+the check script and the Python code are the same:
+
+- **Linux / macOS (recommended):** use the Nix dev shell. `flake.nix` + `.envrc`
+  put `python3`, `numpy`/`scipy`/`pytest`, and `node`/`yarn`/`esbuild` on PATH via
+  `nix develop` (or `direnv allow`). This is also how WSL2 users should run it.
+- **Native Windows (no Nix):** install the toolchain directly —
+  1. Python 3.10+ from [python.org](https://www.python.org/) (tick "Add to PATH"),
+     then `pip install numpy scipy pytest`.
+  2. Node.js LTS from [nodejs.org](https://nodejs.org/) (bundles `npx`). For the
+     sidecar's one-time vendor step you also need `yarn`
+     (`corepack enable` or `npm i -g yarn`).
+  3. Build the sidecar with **`python dps_calc\build.py`** (the cross-platform
+     builder — no bash/Nix needed; it finds esbuild via `node_modules`/`npx`).
+
+`scripts\check_setup.py` prints OS-appropriate remediation on both. Everywhere
+below that shows `nix develop` / `./dps_calc/build.sh`, the Windows equivalent is
+"install the tool directly" / `python dps_calc\build.py`.
+
 ## Step 1 — Verify the environment
 
 ```sh
@@ -47,7 +68,9 @@ yarn install
 cd ../..
 
 # 2. Build the sidecar bundle (~5MB, game data included; gitignored, regenerable)
-./dps_calc/build.sh
+./dps_calc/build.sh          # Linux/macOS (delegates to build.py; pulls esbuild from Nix)
+# or, on any OS incl. native Windows:
+python dps_calc/build.py     # cross-platform; resolves esbuild via node_modules/npx
 ```
 
 Both `vendor/` and `dps_calc/sidecar.bundle.mjs` are gitignored — this step
@@ -66,41 +89,46 @@ to confirm the sidecar pings.
 
 ## Step 3 — Group Ironman credentials (per-user)
 
-`GIMClient` reads live account data from groupiron.men. It needs **three
-values — ask the user for them** (never guess):
+`GIMClient` reads live account data from groupiron.men. It needs three
+values: the **group name** (the groupiron.men URL slug), the **group API
+token** (groupiron.men group settings — the same UUID the RuneLite Group
+Ironman Tracker plugin uses; **this is a secret**), and the **player RSN**
+(in-game display name, exactly as shown on groupiron.men).
 
-| Value | Where the user finds it |
-|-------|------------------------|
-| **Group name** | Their group on groupiron.men (the URL slug, e.g. `PocketRat`) |
-| **Group token** | groupiron.men group settings / API token — the same token their RuneLite Group Ironman Tracker plugin uses (a UUID) |
-| **Player name (RSN)** | Their in-game display name, exactly as shown on groupiron.men |
+Credentials live in the **OS credential store** — Windows Credential
+Manager on Windows, the Secret Service keyring (gnome-keyring / KWallet,
+via libsecret's `secret-tool`, which the Nix dev shell provides) on
+Linux — never in code, config files, or a chat transcript. Onboard with:
 
-Then create the file **`gim_credentials.json`** at the project root (it is
-gitignored — the token is a secret and must never be committed) with
-those three values:
-
-```json
-{
-  "group": "<group name>",
-  "token": "<token uuid>",
-  "player": "<player rsn>"
-}
+```sh
+python setup.py
 ```
 
-`GIMClient` reads this file automatically at import time. Environment
-variables (`GIM_GROUP`, `GIM_TOKEN`, `GIM_PLAYER`) take precedence over
-the file when set, and per-call overrides
-(`GIMClient(group=..., token=..., player=...)`) override both — handy for
-switching players within the same group without editing the file.
+This opens `scripts/gim_onboard.py` in a **new terminal window**, which
+prompts the user for the three values (token input is hidden, never
+echoed or printed), writes them to the credential store, and verifies
+with a live fetch. The onboarding script can also be run directly in any
+terminal (`python scripts/gim_onboard.py`; Windows: `py
+scripts\gim_onboard.py`); `--status` shows whether credentials exist
+(never the token); `--delete` removes them.
+
+**If you are an LLM agent:** you may run `python setup.py` — it only
+opens a window on the user's desktop; the credentials go from the user's
+keyboard to the credential store without passing through you. Do NOT run
+`gim_onboard.py` yourself and do NOT ask the user to paste the token
+into the conversation — the token must never enter your context (the
+script detects a non-interactive stdin and refuses anyway). After the
+user finishes in the window, re-run the setup check.
+
+Resolution order per field: `GIMClient(group=..., token=..., player=...)`
+args → `GIM_GROUP` / `GIM_TOKEN` / `GIM_PLAYER` env vars → the credential
+store. The env vars are the escape hatch for CI and headless machines
+without a keyring daemon — never put the token in a file.
 
 Verify with check `[4]` of the setup script — it does a live fetch and
 prints the player it resolved. A "No player data for ..." error means one
-of the three values is wrong (most often the RSN spelling); a "GIM
-credentials not configured" error means the file is missing or empty.
-
-> **Privacy note:** `gim_credentials.json` is gitignored and holds a
-> secret token — never commit it. The repo owner keeps their own copy
-> locally; a new user creates their own from the template above.
+of the three values is wrong (most often the RSN spelling); re-run the
+onboarding script to correct them.
 
 ## Step 4 — Run the test suite
 
