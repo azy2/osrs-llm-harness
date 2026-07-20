@@ -142,5 +142,7 @@ and cache afterwards; `TestGIMClient` tests hit the live groupiron.men API
 
 ## Done
 
-Read `AGENTS.md` for how to use the tools (wiki client, math library, DPS
-calculator, live account data).
+Read `AGENTS.md` for the always-on project rules and task routing. Detailed
+portable documentation is under `.agents/skills/`; follow the matching
+`SKILL.md` and its relative references for the wiki client, math library, DPS
+calculator, live account data, or development workflow.
