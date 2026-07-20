@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Interactive GIM credential onboarding — run this yourself, in a real terminal.
+r"""Interactive GIM credential onboarding — run this yourself, in a real terminal.
 
 Prompts for the three groupiron.men values (group name, API token, player
 RSN) and stores them in the OS credential store — Windows Credential Manager

@@ -195,7 +195,11 @@ class SecretServiceStore(SecretStore):
             if not p.stderr.strip():
                 return None
             raise SecretStoreError(f"secret-tool lookup failed: {p.stderr.strip()}")
-        return p.stdout
+        # `secret-tool store` reads one line from stdin, so `set()` appends a
+        # trailing "\n"; `lookup` prints the stored secret followed by a
+        # newline. Strip exactly one so get() returns what was handed to set().
+        out = p.stdout
+        return out[:-1] if out.endswith("\n") else out
 
     def set(self, service: str, account: str, secret: str, label: str) -> None:
         p = self._run(

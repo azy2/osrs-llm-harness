@@ -69,8 +69,13 @@ class LinuxTerminalLauncher(TerminalLauncher):
     name = "terminal emulator window"
 
     _CANDIDATES: list[tuple[str | None, list[str]]] = [
+        # $TERMINAL is an explicit user override; xdg-terminal-exec respects
+        # the desktop's configured default terminal (the "correct" way to
+        # honor the user's choice on a freedesktop session).
         (os.environ.get("TERMINAL"), ["-e"]),
+        ("xdg-terminal-exec", []),
         ("x-terminal-emulator", ["-e"]),
+        ("ghostty", ["-e"]),
         ("gnome-terminal", ["--"]),
         ("konsole", ["-e"]),
         ("xfce4-terminal", ["-x"]),
