@@ -161,8 +161,27 @@ class DpsClient:
         return self.raw({"type": "ping"})
 
     def lookup_equipment(self, query: str, limit: int = 15) -> list[dict]:
-        """Fuzzy equipment search → [{id, name, version, slot, category, speed}]."""
+        """Ranked equipment search.
+
+        Each match includes its exact ``id``, display name, machine ``version``,
+        canonical slot, and a ready-to-use ``input={'id': ...}`` spec. Fuzzy
+        matching is used when no substring matches.
+        """
         return self.raw({"type": "lookup_equipment", "query": query, "limit": limit})["matches"]
+
+    def resolve_equipment(self, equipment: dict | list, style: str | None = None) -> dict:
+        """Resolve/correct a loadout without running a DPS calculation.
+
+        ``equipment`` may be the traditional slot mapping or simply a list of
+        item names/IDs (slots are inferred). The result exposes exact IDs,
+        versions, canonical slots, the selected/default style, and available
+        styles. Human slot aliases such as ``amulet``, ``torso``, and ``chaps``
+        are accepted.
+        """
+        request = {"type": "resolve_equipment", "equipment": equipment}
+        if style:
+            request["style"] = style
+        return self.raw(request)
 
     def lookup_monster(self, query: str, limit: int = 15) -> list[dict]:
         """Fuzzy monster search → [{id, name, version, combat, attributes}]."""
@@ -214,7 +233,7 @@ class DpsClient:
 
     # ── sugar ────────────────────────────────────────────────────────
 
-    def dps(self, monster: dict | str, equipment: dict | None = None,
+    def dps(self, monster: dict | str, equipment: dict | list | None = None,
             skills: dict | None = None, prayers: list[str] | None = None,
             potions: list[str] | None = None, buffs: dict | None = None,
             style: str | None = None, spell: str | None = None,
@@ -223,8 +242,12 @@ class DpsClient:
         """One-call DPS: named equipment, partial skills, named prayers/potions.
 
         ``monster`` is a MonsterSpec dict or a plain name string
-        (``'Abyssal demon'`` or ``'Abyssal demon#Catacombs'``). Returns the
-        single result row from calc()."""
+        (``'Abyssal demon'`` or ``'Abyssal demon#Catacombs'``). ``equipment``
+        can be a slot mapping or a list of names/IDs with slots inferred.
+        The result includes ``resolvedEquipment`` and ``combatStyle`` so the
+        exact interpretation is always inspectable. Standard ranged weapons
+        default to Rapid; pass ``style=`` to override. Returns one result row.
+        """
         spec: dict = {}
         if name: spec["name"] = name
         if skills: spec["skills"] = skills
@@ -239,19 +262,58 @@ class DpsClient:
         resp = self.calc(spec, _monster_spec(monster), include=include)
         return resp["results"][0]
 
-    def from_gim(self, monster: dict | str, equipment: dict | None = None,
-                 skills: dict | None = None, **kw) -> dict:
-        """dps() with live combat stats pulled from GIMClient.
+    def equipment_from_gim(self) -> dict:
+        """Return the live worn gear as an exact, DPS-ready slot mapping.
 
-        Explicit ``skills={...}`` overrides the live values per-key."""
+        GIM item IDs are resolved directly against the calculator data, avoiding
+        all display-name/version ambiguity. The tracker updates when equipment
+        changes are synced by the RuneLite plugin.
+        """
         from osrs_math import GIMClient
-        gim_skills = GIMClient().fetch()["skills"]
+        gim = GIMClient()
+        data = gim.fetch()
+        ids = [{"id": item_id, "name": gim.item_name(item_id)}
+               for item_id in data["equipment"]]
+        resolved = self.resolve_equipment(ids)["equipment"]
+        return {slot: {"id": item["id"]} for slot, item in resolved.items()}
+
+    def from_gim(self, monster: dict | str, equipment: dict | list | None = None,
+                 skills: dict | None = None, use_equipped: bool | None = None,
+                 **kw) -> dict:
+        """dps() grounded in live GIM combat stats and, by default, worn gear.
+
+        When ``equipment`` is omitted, exact worn item IDs are loaded from GIM.
+        Supplying ``equipment`` preserves the old empty-loadout behavior unless
+        ``use_equipped=True``; with a slot mapping and ``use_equipped=True``,
+        those items override the corresponding worn slots. Set
+        ``use_equipped=False`` to calculate an intentionally empty loadout.
+        Explicit ``skills={...}`` overrides live values per key.
+        """
+        from osrs_math import GIMClient
+        gim = GIMClient()
+        data = gim.fetch()
+        gim_skills = data["skills"]
         merged = {
             calc_key: gim_skills[gim_name]["level"]
             for gim_name, calc_key in _GIM_SKILL_MAP.items()
             if gim_name in gim_skills
         }
         merged.update(skills or {})
+
+        if use_equipped is None:
+            use_equipped = equipment is None
+        if use_equipped:
+            worn_ids = [{"id": item_id, "name": gim.item_name(item_id)}
+                        for item_id in data["equipment"]]
+            worn = self.resolve_equipment(worn_ids)["equipment"]
+            resolved_equipment: dict | list = {
+                slot: {"id": item["id"]} for slot, item in worn.items()
+            }
+            if equipment is not None:
+                if not isinstance(equipment, dict):
+                    raise ValueError("equipment must be a slot mapping when use_equipped=True")
+                resolved_equipment.update(equipment)
+            equipment = resolved_equipment
         return self.dps(monster, equipment=equipment, skills=merged, **kw)
 
     @staticmethod

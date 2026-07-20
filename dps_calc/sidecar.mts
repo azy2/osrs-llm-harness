@@ -7,6 +7,7 @@
  * Request types:
  *   {type: 'ping'}
  *   {type: 'lookup_equipment', query: string}
+ *   {type: 'resolve_equipment', equipment: EquipmentInput, style?: string}
  *   {type: 'lookup_monster', query: string}
  *   {type: 'calc',    loadouts: PlayerSpec[], monster: MonsterSpec,
  *    calcOpts?: {...}, include?: {details?: bool, hitDist?: bool}}
@@ -21,10 +22,11 @@
  *   potions     string[] e.g. ['super combat', 'ranging potion'] — per-stat max with `boosts`
  *   prayers     string[] e.g. ['piety', 'rigour'] (case-insensitive, spaces/underscores ignored)
  *   spell       string|null  e.g. 'fire surge' (needed for powered staves / manual casting)
- *   equipment   {slot: item} where slot ∈ head cape neck ammo weapon body shield legs
- *               hands feet ring (alias: torso→body, boots→feet, gloves→hands) and item
- *               is a name string ('Abyssal whip') or {name, version?, itemVars?}
- *   style       string   combat style name, e.g. 'lash' (default: first style of weapon)
+ *   equipment   Either {slot: item} or an item[] with slots inferred. Item is a
+ *               name, numeric item ID, or {name?, id?, version?, itemVars?}.
+ *               Common human slot names are aliases (amulet→neck, chaps→legs).
+ *   style       string   combat style name, e.g. 'lash' (default: Rapid for
+ *               standard ranged weapons; first style for other categories)
  *   buffs       partial PlayerBuffs — onSlayerTask, inWilderness, kandarinDiary,
  *               chargeSpell, markOfDarknessSpell, forinthrySurge, soulreaperStacks,
  *               baAttackerLevel, chinchompaDistance, usingSunfireRunes
@@ -45,7 +47,7 @@ import PlayerVsNPCCalc from '@/lib/PlayerVsNPCCalc';
 import NPCVsPlayerCalc from '@/lib/NPCVsPlayerCalc';
 import Comparator, { CompareXAxis, CompareYAxis } from '@/lib/Comparator';
 import { getMonsters, INITIAL_MONSTER_INPUTS } from '@/lib/Monsters';
-import { calculateAttackSpeed, calculateEquipmentBonusesFromGear } from '@/lib/Equipment';
+import { calculateAttackSpeed, calculateEquipmentBonusesFromGear, getCanonicalItemId } from '@/lib/Equipment';
 import { getCombatStylesForCategory, PotionMap } from '@/utils';
 import { EquipmentCategory } from '@/enums/EquipmentCategory';
 import { Prayer } from '@/enums/Prayer';
@@ -63,32 +65,168 @@ const monsters = getMonsters();
 // ── Lookup helpers ───────────────────────────────────────────────────
 
 function norm(s: string): string {
-  return s.toLowerCase().replace(/[_-]+/g, ' ').replace(/\s+/g, ' ').trim();
+  return s.toLowerCase().replace(/[’']/g, '').replace(/[_-]+/g, ' ').replace(/\s+/g, ' ').trim();
 }
 
-function findEquipment(name: string, version = ''): EquipmentPiece {
-  const q = norm(name);
-  const exact = equipment.filter((e) => norm(e.name) === q && (!version || e.version === version));
-  if (exact.length === 1) return exact[0];
-  if (exact.length > 1) {
-    // Versioned duplicates of the same item share (nearly) identical stats —
-    // prefer the canonical usable state rather than erroring:
-    //   '' (unversioned), Normal (lockables), Active (crystal), Charged
-    //   (powered gear), Undamaged (Barrows), Unpoisoned (poisonables), Locked.
-    const PREFERRED = ['', 'Normal', 'Active', 'Charged', 'Undamaged', 'Unpoisoned', 'Locked'];
-    for (const v of PREFERRED) {
-      const canonical = exact.find((e) => e.version === v);
-      if (canonical) return canonical;
+function normVersion(s: string): string {
+  return norm(s).replace(/[()#]/g, '').trim();
+}
+
+function equipmentDisplayName(e: EquipmentPiece): string {
+  if (!e.version) return e.name;
+  // Numeric charge versions are normally displayed parenthesized; versions
+  // which already contain parentheses (e.g. Black mask (i) #(10)) are not.
+  return `${e.name} ${e.version.startsWith('(') ? e.version : `(${e.version})`}`;
+}
+
+function combatSignature(e: EquipmentPiece): string {
+  // These are all data fields consumed as combat stats. Name equality is also
+  // required before this signature is used, so item-specific effects continue
+  // to work. IDs/images/weight/version are representational only here.
+  return JSON.stringify({
+    slot: e.slot, speed: e.speed, category: e.category,
+    bonuses: e.bonuses, offensive: e.offensive, defensive: e.defensive,
+    isTwoHanded: e.isTwoHanded,
+  });
+}
+
+function chooseEquivalent(candidates: EquipmentPiece[]): EquipmentPiece | null {
+  if (candidates.length === 1) return candidates[0];
+  if (candidates.length === 0) return null;
+
+  // The calc's own EquipmentAliases table is authoritative about variants
+  // which are identical in function. Prefer its canonical ID when every
+  // candidate belongs to one alias family (glory charges, black-mask charges,
+  // ornament kits, locked gear, and so on).
+  const canonicalIds = new Set(candidates.map((e) => getCanonicalItemId(e.id)));
+  if (canonicalIds.size === 1) {
+    const canonicalId = candidates.map((e) => getCanonicalItemId(e.id))[0];
+    return candidates.find((e) => e.id === canonicalId) ?? candidates[0];
+  }
+
+  // Prefer an explicitly usable state over an inactive/broken state even when
+  // those states intentionally have different stats (e.g. charged vs inactive
+  // Bow of faerdhinen). This is only considered among exact same-name rows.
+  if (new Set(candidates.map((e) => norm(e.name))).size === 1) {
+    const USABLE = ['', 'Normal', 'Active', 'Charged', 'Undamaged', 'Unpoisoned', 'Locked'];
+    for (const version of USABLE) {
+      const preferred = candidates.find((e) => e.version === version);
+      if (preferred) return preferred;
     }
   }
-  const sub = equipment.filter((e) => norm(e.name).includes(q) && (!version || e.version === version));
-  const candidates = exact.length > 1 ? exact : sub;
-  if (candidates.length === 1) return candidates[0];
-  if (candidates.length === 0) {
-    throw new Error(`No equipment found for '${name}'${version ? ` version '${version}'` : ''}`);
+
+  // Some newly-added cosmetic/charge variants may not have reached the alias
+  // table yet. Auto-select only when their exact item names and every combat
+  // data field are identical.
+  if (new Set(candidates.map((e) => norm(e.name))).size === 1 &&
+      new Set(candidates.map(combatSignature)).size === 1) {
+    return candidates[0];
   }
-  const names = candidates.slice(0, 10).map((c) => `${c.name}${c.version ? ` (${c.version})` : ''}`).join(', ');
-  throw new Error(`Ambiguous equipment '${name}': ${candidates.length} matches (${names}${candidates.length > 10 ? ', ...' : ''}). Pass {name, version} to disambiguate.`);
+  return null;
+}
+
+function levenshtein(a: string, b: string): number {
+  const prev = Array.from({ length: b.length + 1 }, (_, i) => i);
+  for (let i = 1; i <= a.length; i++) {
+    let diagonal = prev[0];
+    prev[0] = i;
+    for (let j = 1; j <= b.length; j++) {
+      const old = prev[j];
+      prev[j] = Math.min(prev[j] + 1, prev[j - 1] + 1, diagonal + (a[i - 1] === b[j - 1] ? 0 : 1));
+      diagonal = old;
+    }
+  }
+  return prev[b.length];
+}
+
+function fuzzyScore(query: string, candidate: string): number {
+  const a = norm(query), b = norm(candidate);
+  const edit = 1 - levenshtein(a, b) / Math.max(a.length, b.length, 1);
+  const at = new Set(a.split(' ')), bt = new Set(b.split(' '));
+  const intersection = [...at].filter((t) => bt.has(t)).length;
+  const union = new Set([...at, ...bt]).size;
+  return 0.7 * edit + 0.3 * (intersection / Math.max(union, 1));
+}
+
+function versionMatches(actual: string, requested: string): boolean {
+  return normVersion(actual) === normVersion(requested);
+}
+
+function findEquipment(
+  nameOrId: string | number,
+  version = '',
+  expectedSlot?: keyof PlayerEquipment,
+): EquipmentPiece {
+  if (typeof nameOrId === 'number') {
+    const item = equipment.find((e) => e.id === nameOrId);
+    if (!item) throw new Error(`No equipment found for item id ${nameOrId}`);
+    if (expectedSlot && item.slot !== expectedSlot) {
+      throw new Error(`Equipment id ${nameOrId} (${item.name}) belongs in slot '${item.slot}', not '${expectedSlot}'`);
+    }
+    return item;
+  }
+
+  const name = nameOrId;
+  const q = norm(name);
+  const inSlot = (e: EquipmentPiece) => !expectedSlot || e.slot === expectedSlot;
+  const hasVersion = (e: EquipmentPiece) => !version || versionMatches(e.version, version);
+
+  // Accept the exact data name and the natural full display name. This makes
+  // both "Amulet of glory" + version="3" and "Amulet of glory (3)" work.
+  const exactNameAll = equipment.filter((e) => norm(e.name) === q && hasVersion(e));
+  const exactDisplayAll = equipment.filter((e) => norm(equipmentDisplayName(e)) === q && hasVersion(e));
+  const exactAll = exactNameAll.length > 0 ? exactNameAll : exactDisplayAll;
+  const exact = exactAll.filter(inSlot);
+  if (exactAll.length > 0 && exact.length === 0 && expectedSlot) {
+    const actual = [...new Set(exactAll.map((e) => e.slot))].join(', ');
+    throw new Error(`Equipment '${name}' belongs in slot '${actual}', not '${expectedSlot}'`);
+  }
+  const equivalent = chooseEquivalent(exact);
+  if (equivalent) return equivalent;
+
+  const sub = equipment.filter((e) => inSlot(e) && hasVersion(e) && norm(e.name).includes(q));
+  const subEquivalent = chooseEquivalent(sub);
+  if (subEquivalent) return subEquivalent;
+  if (sub.length > 1) {
+    const names = sub.slice(0, 10).map(equipmentDisplayName).join(', ');
+    throw new Error(`Ambiguous equipment '${name}': ${sub.length} matches (${names}${sub.length > 10 ? ', ...' : ''}). Use lookup_equipment() or pass {name, version} to disambiguate.`);
+  }
+
+  // If the final word is a recognized name for the requested slot, try the
+  // calculator's canonical slot noun. Existing exact names such as "Black
+  // d'hide chaps" have already matched above; this fallback specifically fixes
+  // plausible terminology differences such as "Mixed hide chaps" → "Mixed
+  // hide legs".
+  if (expectedSlot) {
+    const words = q.split(' ');
+    const finalAlias = SLOT_ALIASES[words.at(-1) ?? ''];
+    if (finalAlias === expectedSlot && words.at(-1) !== expectedSlot) {
+      words[words.length - 1] = expectedSlot;
+      const terminologyMatches = equipment.filter((e) => inSlot(e) && hasVersion(e) && norm(e.name) === words.join(' '));
+      const terminologyEquivalent = chooseEquivalent(terminologyMatches);
+      if (terminologyEquivalent) return terminologyEquivalent;
+    }
+  }
+
+  // Final typo correction, constrained by the caller's slot when available.
+  const ranked = equipment
+    .filter((e) => inSlot(e) && hasVersion(e))
+    .map((e) => ({ item: e, score: fuzzyScore(name, e.name) }))
+    .sort((a, b) => b.score - a.score);
+  if (ranked.length > 0 && ranked[0].score >= 0.6 &&
+      (ranked.length === 1 || ranked[0].score - ranked[1].score >= 0.08)) {
+    return ranked[0].item;
+  }
+
+  if (version && exactNameAll.length === 0) {
+    const versions = equipment.filter((e) => norm(e.name) === q).map((e) => e.version || '(none)');
+    if (versions.length) {
+      throw new Error(`No version '${version}' for '${name}'. Available version values: ${versions.join(', ')}`);
+    }
+  }
+  const suggestions = ranked.slice(0, 5).filter((x) => x.score >= 0.35).map((x) => equipmentDisplayName(x.item));
+  throw new Error(`No equipment found for '${name}'${version ? ` version '${version}'` : ''}` +
+    (suggestions.length ? `. Did you mean: ${suggestions.join(', ')}?` : ''));
 }
 
 function findMonster(spec: { name?: string, version?: string, id?: number }): Omit<Monster, 'inputs'> {
@@ -161,10 +299,14 @@ const EQUIPMENT_SLOTS: (keyof PlayerEquipment)[] = [
 ];
 
 const SLOT_ALIASES: Record<string, keyof PlayerEquipment> = {
-  torso: 'body',
-  boots: 'feet',
-  gloves: 'hands',
-  helm: 'head',
+  torso: 'body', top: 'body', chest: 'body', chestplate: 'body', shirt: 'body',
+  boots: 'feet', boot: 'feet',
+  gloves: 'hands', glove: 'hands', bracelet: 'hands',
+  helm: 'head', helmet: 'head', hat: 'head', mask: 'head',
+  amulet: 'neck', necklace: 'neck',
+  chaps: 'legs', pants: 'legs', trousers: 'legs', bottoms: 'legs', skirt: 'legs', platelegs: 'legs',
+  arrows: 'ammo', arrow: 'ammo', bolts: 'ammo', bolt: 'ammo',
+  offhand: 'shield', 'off hand': 'shield',
 };
 
 const SKILL_KEYS: (keyof PlayerSkills)[] = ['atk', 'def', 'hp', 'magic', 'prayer', 'ranged', 'str', 'mining', 'herblore'];
@@ -215,7 +357,13 @@ function emptyPlayer(name = 'Loadout 1'): Player {
   };
 }
 
-type EquipmentSpec = string | { name: string, version?: string, itemVars?: EquipmentPiece['itemVars'] };
+type EquipmentSpec = string | number | {
+  name?: string;
+  id?: number;
+  version?: string;
+  itemVars?: EquipmentPiece['itemVars'];
+};
+type EquipmentInput = Partial<Record<string, EquipmentSpec>> | EquipmentSpec[];
 
 interface PlayerSpec {
   name?: string;
@@ -224,10 +372,83 @@ interface PlayerSpec {
   potions?: string[];
   prayers?: string[];
   spell?: string | null;
-  equipment?: Partial<Record<string, EquipmentSpec>>;
+  equipment?: EquipmentInput;
   style?: string;
   buffs?: Partial<Player['buffs']>;
   attackSpeed?: number;
+}
+
+function itemFromSpec(itemSpec: EquipmentSpec, expectedSlot?: keyof PlayerEquipment): EquipmentPiece {
+  if (typeof itemSpec === 'string' || typeof itemSpec === 'number') {
+    return findEquipment(itemSpec, '', expectedSlot);
+  }
+  if (itemSpec.id === undefined && !itemSpec.name) {
+    throw new Error("Equipment object requires 'id' or 'name'");
+  }
+  let item: EquipmentPiece;
+  try {
+    item = findEquipment(itemSpec.id ?? itemSpec.name!, itemSpec.version ?? '', expectedSlot);
+  } catch (error) {
+    // GIM/RuneLite occasionally reports a placeholder or newly-revised item ID
+    // absent from the calc's pinned dataset. A supplied name remains a safe
+    // fallback; exact IDs are still preferred whenever present.
+    if (itemSpec.id === undefined || !itemSpec.name) throw error;
+    item = findEquipment(itemSpec.name, itemSpec.version ?? '', expectedSlot);
+  }
+  return itemSpec.itemVars ? { ...item, itemVars: itemSpec.itemVars } : item;
+}
+
+function resolveEquipment(input?: EquipmentInput): PlayerEquipment {
+  const resolved = emptyEquipment();
+  if (!input) return resolved;
+  const entries: [string | null, EquipmentSpec][] = Array.isArray(input)
+    ? input.map((item) => [null, item])
+    : Object.entries(input).filter((entry): entry is [string, EquipmentSpec] => entry[1] !== null && entry[1] !== undefined);
+
+  for (const [rawSlot, itemSpec] of entries) {
+    let requestedSlot: keyof PlayerEquipment | undefined;
+    if (rawSlot !== null) {
+      const slotName = norm(rawSlot);
+      requestedSlot = (SLOT_ALIASES[slotName] ?? slotName) as keyof PlayerEquipment;
+      if (!EQUIPMENT_SLOTS.includes(requestedSlot)) {
+        throw new Error(`Unknown equipment slot '${rawSlot}'. Slots: ${EQUIPMENT_SLOTS.join(', ')}. Common aliases include amulet→neck, torso→body, chaps→legs, gloves→hands, and boots→feet.`);
+      }
+    }
+    const item = itemFromSpec(itemSpec, requestedSlot);
+    const slot = requestedSlot ?? item.slot;
+    if (resolved[slot]) {
+      throw new Error(`Two items resolved to slot '${slot}': '${resolved[slot]!.name}' and '${item.name}'`);
+    }
+    resolved[slot] = item;
+  }
+  return resolved;
+}
+
+function resolvedEquipmentSummary(eq: PlayerEquipment): Record<string, unknown> {
+  return Object.fromEntries(EQUIPMENT_SLOTS
+    .filter((slot) => eq[slot])
+    .map((slot) => {
+      const item = eq[slot]!;
+      return [slot, { id: item.id, name: item.name, version: item.version || '', displayName: equipmentDisplayName(item) }];
+    }));
+}
+
+function chooseCombatStyle(category: EquipmentCategory, requested?: string) {
+  const styles = getCombatStylesForCategory(category);
+  if (requested) {
+    const q = norm(requested);
+    const match = styles.find((s) => norm(s.name).includes(q) || norm(s.type).includes(q) || norm(s.stance).includes(q));
+    if (!match) {
+      throw new Error(`No style matching '${requested}' for weapon category '${category}'. Available: ${styles.map((s) => s.name).join(', ')}`);
+    }
+    return match;
+  }
+  // The practical DPS default for ordinary ranged weapons is Rapid, not the
+  // data list's first/Accurate style. Explicit style always wins.
+  if ([EquipmentCategory.BOW, EquipmentCategory.CROSSBOW, EquipmentCategory.THROWN].includes(category)) {
+    return styles.find((s) => s.stance === 'Rapid') ?? styles[0];
+  }
+  return styles[0];
 }
 
 function buildPlayer(spec: PlayerSpec, monster: Monster): Player {
@@ -239,22 +460,7 @@ function buildPlayer(spec: PlayerSpec, monster: Monster): Player {
     }
   }
 
-  if (spec.equipment) {
-    for (const [rawSlot, itemSpec] of Object.entries(spec.equipment)) {
-      if (itemSpec === null || itemSpec === undefined) continue;
-      const slotName = norm(rawSlot);
-      const slot = (SLOT_ALIASES[slotName] ?? slotName) as keyof PlayerEquipment;
-      if (!EQUIPMENT_SLOTS.includes(slot)) {
-        throw new Error(`Unknown equipment slot '${rawSlot}'. Slots: ${EQUIPMENT_SLOTS.join(', ')} (aliases: ${Object.keys(SLOT_ALIASES).join(', ')})`);
-      }
-      const item = typeof itemSpec === 'string'
-        ? findEquipment(itemSpec)
-        : findEquipment(itemSpec.name, itemSpec.version ?? '');
-      p.equipment[slot] = itemSpec && typeof itemSpec === 'object' && itemSpec.itemVars
-        ? { ...item, itemVars: itemSpec.itemVars }
-        : item;
-    }
-  }
+  p.equipment = resolveEquipment(spec.equipment);
 
   if (spec.prayers) p.prayers = spec.prayers.map(prayerByName);
   if (spec.spell) p.spell = spellByNameFuzzy(spec.spell);
@@ -287,20 +493,8 @@ function buildPlayer(spec: PlayerSpec, monster: Monster): Player {
   p.offensive = calculated.offensive;
   p.defensive = calculated.defensive;
 
-  // Combat style: default to the first style of the weapon's category, else
-  // fuzzy-match the requested style name against the available styles.
   const category = p.equipment.weapon?.category ?? EquipmentCategory.NONE;
-  const styles = getCombatStylesForCategory(category);
-  if (spec.style) {
-    const q = norm(spec.style);
-    const match = styles.find((s) => norm(s.name).includes(q) || norm(s.type).includes(q));
-    if (!match) {
-      throw new Error(`No style matching '${spec.style}' for weapon category '${category}'. Available: ${styles.map((s) => s.name).join(', ')}`);
-    }
-    p.style = match;
-  } else {
-    p.style = styles[0];
-  }
+  p.style = chooseCombatStyle(category, spec.style);
 
   p.attackSpeed = spec.attackSpeed ?? calculateAttackSpeed(p, monster);
   return p;
@@ -339,6 +533,8 @@ function calcOne(p: Player, monster: Monster, calcOpts: Record<string, unknown>,
     dps: calc.getDps(),
     ttkSeconds: calc.getTtk(),
     attackSpeedTicks: p.attackSpeed,
+    combatStyle: { name: p.style.name, type: p.style.type, stance: p.style.stance },
+    resolvedEquipment: resolvedEquipmentSummary(p.equipment),
     userIssues: calc.userIssues,
   };
   if (include.hitDist) {
@@ -375,6 +571,8 @@ function reverseOne(p: Player, monster: Monster, calcOpts: Record<string, unknow
     npcDps: calc.getDps(),
     playerDefRoll: calc.getPlayerDefenceRoll(),
     avgDmgTaken: calc.getAverageDamageTaken(),
+    combatStyle: { name: p.style.name, type: p.style.type, stance: p.style.stance },
+    resolvedEquipment: resolvedEquipmentSummary(p.equipment),
     userIssues: calc.userIssues,
   };
   if (include.details) result.npcDetails = calc.details;
@@ -404,14 +602,39 @@ function handle(req: Record<string, any>): unknown {
       return { status: 'pong', calcRev: CALC_REV };
 
     case 'lookup_equipment': {
-      const q = norm(String(req.query ?? ''));
-      const matches = equipment
-        .filter((e) => norm(e.name).includes(q))
-        .slice(0, Number(req.limit ?? 15))
-        .map((e) => ({
-          id: e.id, name: e.name, version: e.version, slot: e.slot, category: e.category, speed: e.speed,
-        }));
+      const query = String(req.query ?? '');
+      const q = norm(query);
+      const limit = Number(req.limit ?? 15);
+      let ranked = equipment
+        .filter((e) => norm(e.name).includes(q) || norm(equipmentDisplayName(e)).includes(q))
+        .map((item) => ({ item, score: norm(item.name) === q || norm(equipmentDisplayName(item)) === q ? 1 : fuzzyScore(query, item.name) }));
+      if (ranked.length === 0) {
+        ranked = equipment.map((item) => ({ item, score: fuzzyScore(query, item.name) }))
+          .filter((x) => x.score >= 0.35);
+      }
+      ranked.sort((a, b) => b.score - a.score || a.item.name.localeCompare(b.item.name));
+      const matches = ranked.slice(0, limit).map(({ item: e, score }) => {
+        const sameName = equipment.filter((other) => norm(other.name) === norm(e.name));
+        return {
+          id: e.id, name: e.name, displayName: equipmentDisplayName(e), version: e.version,
+          slot: e.slot, category: e.category, speed: e.speed,
+          score: Math.round(score * 1000) / 1000,
+          autoResolvable: chooseEquivalent(sameName) !== null,
+          input: { id: e.id },
+        };
+      });
       return { matches };
+    }
+
+    case 'resolve_equipment': {
+      const resolved = resolveEquipment(req.equipment);
+      const category = resolved.weapon?.category ?? EquipmentCategory.NONE;
+      const style = chooseCombatStyle(category, req.style);
+      return {
+        equipment: resolvedEquipmentSummary(resolved),
+        style: { name: style.name, type: style.type, stance: style.stance },
+        availableStyles: getCombatStylesForCategory(category).map((s) => s.name),
+      };
     }
 
     case 'lookup_monster': {
@@ -444,6 +667,8 @@ function handle(req: Record<string, any>): unknown {
           name: p.name,
           ttkSecondsExpected: calc.getTtk(),
           ttkDistSeconds: Object.fromEntries(calc.getTtkDistribution()),
+          combatStyle: { name: p.style.name, type: p.style.type, stance: p.style.stance },
+          resolvedEquipment: resolvedEquipmentSummary(p.equipment),
         };
       });
       return {
@@ -466,7 +691,7 @@ function handle(req: Record<string, any>): unknown {
     }
 
     default:
-      throw new Error(`Unknown request type '${req.type}'. Types: ping, lookup_equipment, lookup_monster, calc, reverse, ttk, compare`);
+      throw new Error(`Unknown request type '${req.type}'. Types: ping, lookup_equipment, resolve_equipment, lookup_monster, calc, reverse, ttk, compare`);
   }
 }
 

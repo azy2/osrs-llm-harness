@@ -35,6 +35,22 @@ class TestProtocol:
         assert "Abyssal whip" in names
         assert all(m["slot"] == "weapon" for m in matches)
 
+    def test_lookup_equipment_exposes_exact_input_and_fuzzy_search(self, dps):
+        matches = dps.lookup_equipment("mixed hide chap")
+        legs = next(m for m in matches if m["name"] == "Mixed hide legs")
+        assert legs["slot"] == "legs"
+        assert legs["input"] == {"id": 29283}
+        assert "displayName" in legs
+
+    def test_resolve_equipment_discovery(self, dps):
+        resolved = dps.resolve_equipment([
+            "Hunters' sunlight crossbow", "Sunlight antler bolts", "Amulet of glory (3)"
+        ])
+        assert resolved["equipment"]["neck"]["version"] == "3"
+        assert resolved["equipment"]["weapon"]["id"] == 28869
+        assert resolved["style"]["name"] == "Rapid"
+        assert "Accurate" in resolved["availableStyles"]
+
     def test_lookup_monster(self, dps):
         matches = dps.lookup_monster("vorkath")
         assert any(m["name"] == "Vorkath" for m in matches)
@@ -105,7 +121,8 @@ class TestKnownValues:
         assert r["maxHit"] == 24
 
     def test_bow_of_faerdhinen_l99(self, dps):
-        r = dps.dps("Abyssal demon", skills={"ranged": 99},
+        # This vendor-pinned value is for Accurate; the public default is Rapid.
+        r = dps.dps("Abyssal demon", skills={"ranged": 99}, style="accurate",
                     equipment={"weapon": "Bow of faerdhinen"})
         assert r["maxAttackRoll"] == 21120
         assert r["maxHit"] == 29
@@ -137,10 +154,31 @@ class TestFeatures:
                                "legs": "Verac's plateskirt"})
         assert r["dps"] > 0
 
-    def test_slot_alias_torso(self, dps):
-        r = dps.dps("Abyssal demon", equipment={"weapon": "Abyssal whip",
-                                                "torso": "Fighter torso"})
-        assert r["dps"] > 0
+    def test_human_slot_aliases_and_name_correction(self, dps):
+        r = dps.dps("Abyssal demon", equipment={
+            "weapon": "Abyssal whip",
+            "torso": "Fighter torso",
+            "amulet": "Amulet of glory",
+            "chaps": "Mixed hide chaps",
+        })
+        assert r["resolvedEquipment"]["neck"]["name"] == "Amulet of glory"
+        assert r["resolvedEquipment"]["legs"]["name"] == "Mixed hide legs"
+
+    def test_identical_charge_versions_auto_resolve(self, dps):
+        r = dps.dps("Abyssal demon", equipment={
+            "head": "Black mask (i)", "neck": "Amulet of glory",
+        })
+        assert r["resolvedEquipment"]["head"]["id"] == 11774
+        assert r["resolvedEquipment"]["neck"]["id"] == 1704
+
+    def test_ranged_defaults_rapid_and_can_override(self, dps):
+        gear = {"weapon": "Hunters' sunlight crossbow", "ammo": "Sunlight antler bolts"}
+        rapid = dps.dps("Abyssal demon", equipment=gear)
+        accurate = dps.dps("Abyssal demon", equipment=gear, style="accurate")
+        assert rapid["combatStyle"]["name"] == "Rapid"
+        assert rapid["attackSpeedTicks"] == 3
+        assert accurate["combatStyle"]["name"] == "Accurate"
+        assert accurate["attackSpeedTicks"] == 4
 
     def test_slayer_helm_on_task(self, dps):
         off = dps.dps("Abyssal demon", equipment={"weapon": "Abyssal whip",
@@ -247,3 +285,8 @@ class TestGimIntegration:
         r = dps.from_gim("Abyssal demon", equipment={"weapon": "Abyssal whip"})
         assert r["dps"] > 0
         assert r["maxHit"] > 0
+
+    def test_from_gim_uses_exact_worn_ids_by_default(self, dps):
+        r = dps.from_gim("Abyssal demon")
+        assert r["resolvedEquipment"]
+        assert all(item["id"] > 0 for item in r["resolvedEquipment"].values())
