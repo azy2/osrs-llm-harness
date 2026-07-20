@@ -172,6 +172,54 @@ class TestFeatures:
         assert abs(total_p - 1.0) < 0.01
         assert row["ttkSecondsExpected"] > 0
 
+    def test_monster_hp_defaults_to_max_not_150_seed(self, dps):
+        """Regression for the sidecar's defeated monsterCurrentHp fallback.
+
+        INITIAL_MONSTER_INPUTS seeds monsterCurrentHp=150 (a UI placeholder),
+        and buildMonster's truthy `||` fallback never reached monster.skills.hp
+        — so every monster above 150 HP was TTK'd as if it had 150 HP. The fix
+        defaults to monster.skills.hp; explicit partial-HP inputs still override.
+        """
+        # Mutated Bloodveld: 170 HP in vendored data (id 7276, skills.hp=170).
+        resp = dps.ttk({"skills": {"ranged": 70},
+                        "equipment": {"weapon": "Hunters' sunlight crossbow",
+                                      "ammo": "Sunlight antler bolts"}},
+                       {"name": "Mutated bloodveld"})
+        assert resp["monster"]["hp"] == 170          # was 150 before the fix
+        # Second >150 HP monster proves generality (Vorkath: 460 HP).
+        assert dps.ttk({"skills": {"ranged": 70},
+                         "equipment": {"weapon": "Hunters' sunlight crossbow"}},
+                        {"name": "Vorkath"})["monster"]["hp"] == 460
+
+        gear = {"weapon": "Hunters' sunlight crossbow", "ammo": "Sunlight antler bolts",
+                "head": {"name": "Black mask (i)", "version": "(10)"},
+                "body": "Black d'hide body", "legs": "Black d'hide chaps",
+                "hands": "Barrows gloves", "feet": "Mixed hide boots",
+                "neck": {"name": "Amulet of glory", "version": "1"},
+                "cape": "Ava's accumulator"}
+        default = dps.dps("Mutated bloodveld", skills={"ranged": 70},
+                          equipment=gear, style="rapid", buffs={"onSlayerTask": True})
+        at_max = dps.dps({"name": "Mutated bloodveld",
+                          "inputs": {"monsterCurrentHp": 170}},
+                         skills={"ranged": 70}, equipment=gear, style="rapid",
+                         buffs={"onSlayerTask": True})
+        at_150 = dps.dps({"name": "Mutated bloodveld",
+                          "inputs": {"monsterCurrentHp": 150}},
+                         skills={"ranged": 70}, equipment=gear, style="rapid",
+                         buffs={"onSlayerTask": True})
+        at_50 = dps.dps({"name": "Mutated bloodveld",
+                         "inputs": {"monsterCurrentHp": 50}},
+                        skills={"ranged": 70}, equipment=gear, style="rapid",
+                        buffs={"onSlayerTask": True})
+        # Default == explicit-max (the fix), and 170-HP kill is slower than 150.
+        assert default["ttkSeconds"] == pytest.approx(at_max["ttkSeconds"], rel=1e-6)
+        assert default["ttkSeconds"] > at_150["ttkSeconds"]
+        # Partial-HP input still respected.
+        assert at_50["ttkSeconds"] < at_150["ttkSeconds"]
+        # HP-independent fields identical across all HP inputs.
+        for f in ("dps", "accuracy", "maxHit"):
+            assert default[f] == pytest.approx(at_max[f]) == pytest.approx(at_150[f])
+
     def test_compare_sweep(self, dps):
         r = dps.compare("player_strength_level", "player_dps",
                         {"skills": {"atk": 99}, "equipment": {"weapon": "Abyssal whip"}},

@@ -310,7 +310,12 @@ function buildMonster(spec: { name?: string, version?: string, id?: number, inpu
   const base = findMonster(spec);
   const monster = merge({}, base, { inputs: INITIAL_MONSTER_INPUTS }) as Monster;
   if (spec.inputs) monster.inputs = merge({}, monster.inputs, spec.inputs);
-  monster.inputs.monsterCurrentHp = monster.inputs.monsterCurrentHp || monster.skills.hp;
+  // Default to the monster's real max HP, NOT the INITIAL_MONSTER_INPUTS seed
+  // (monsterCurrentHp=150), which is truthy and defeats the fallback. Only an
+  // explicit caller input (incl. a partial-HP value below max) overrides it.
+  // See TOOLING_GAPS.md 2026-07-19 — every monster above 150 HP was being killed
+  // at 150 HP for TTK purposes.
+  monster.inputs.monsterCurrentHp = spec.inputs?.monsterCurrentHp ?? monster.skills.hp;
   return monster;
 }
 
