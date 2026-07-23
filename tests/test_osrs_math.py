@@ -683,6 +683,22 @@ class TestGIMClient:
         with _pt.raises(ValueError, match="Nobody"):
             c2.fetch()
 
+    def test_parse_current_stats_schema(self):
+        from osrs_math.groupiron import GIMClient
+        assert GIMClient._parse_stats([78, 78, 63, 63, 4799, 42, 421]) == {
+            "hp": 78, "hp_max": 78,
+            "prayer": 63, "prayer_max": 63,
+            "world": 4799, "energy": 42,
+        }
+
+    def test_parse_legacy_stats_schema(self):
+        from osrs_math.groupiron import GIMClient
+        assert GIMClient._parse_stats([70, 55, 80, 301]) == {
+            "hp": 70, "hp_max": None,
+            "prayer": 55, "prayer_max": None,
+            "energy": 80, "world": 301,
+        }
+
     def test_skill_live(self):
         c = m.GIMClient()
         result = c.skill("magic")

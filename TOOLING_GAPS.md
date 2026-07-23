@@ -29,6 +29,48 @@ expected vs. got, workaround). Note when fixed (don't delete).
 - **Status:** fixed
 - **Fixed:** 2026-07-20 — standard bows, crossbows, and thrown weapons now default to Rapid while an explicit `style=` still overrides. Results expose `combatStyle`, and `resolve_equipment()` reports the selected default plus all available styles.
 
+### 2026-07-20 — `resolve_equipment()` rejects documented numeric item IDs
+
+- **Tool:** `osrsdps.DpsClient.resolve_equipment`
+- **Input:** `dps.resolve_equipment([10828, 1052, 1706, 28810, 1127, 1187, 4585, 7462, 29286, 26770])`
+- **Expected:** Resolve the equipped item IDs, as the DPS client reference documents equipment lists accepting names or IDs.
+- **Got:** `TypeError: 'int' object is not subscriptable`.
+- **Workaround:** Use `DpsClient.from_gim()` or pass slot-to-ID mappings directly to calculations.
+- **Status:** open
+- **Fixed:**
+
+### 2026-07-20 — Incoming-damage calc lacks offensive models for some bosses
+
+- **Tool:** `osrsdps.DpsClient.reverse`
+- **Inputs:**
+  - `dps.reverse(loadout, {"name": "Blood Moon"}, include={"details": True, "hitDist": True})` with the live equipped gear, base Defence 71, Herblore 68, Chivalry, and Moonlight potion.
+  - `dps.reverse(loadout, {"name": "Corrupted Hunllef"}, include={"details": True})` with Defence 72, Steel Skin, and full basic corrupted armour.
+- **Expected:** Each boss's nonzero incoming accuracy, damage, and DPS model (including Blood Moon's three-hit sequence and Hunllef's ranged/magic attacks).
+- **Got:** Both return `npcMaxHit=0`, `npcMaxAttackRoll=0`, `npcAccuracy=0`, and `npcDps=0` with no `userIssues`. The player defence-roll portion is also unusable for Hunllef because no attack style is selected: it reports a gear defence bonus of 0 despite the armour's equal +166 ranged/magic defence.
+- **Workaround:** For Hunllef, use `reverse()` against known pure-ranged and pure-magic NPCs to audit the calculator's player defence rolls, then combine those with the live Wiki's Hunllef attack levels/bonuses, attack speed, protected max-hit table, and documented hit-chance formula. No workaround was used for Blood Moon; reporting 0 DPS would be misleading because the live Wiki documents a 4+8+20 three-hit sequence with chained misses.
+- **Status:** open
+- **Fixed:**
+
+### 2026-07-22 — `GIMClient.stats()` shifts Prayer and Energy values
+
+- **Tool:** `osrs_math.GIMClient.stats`
+- **Input:** `GIMClient().stats()` for the live account
+- **Expected:** Hitpoints 78, Prayer 63, and the live run-energy value in their labelled fields (Prayer independently verified with `GIMClient().skill("Prayer")`).
+- **Got:** `HP: 78  Prayer: 78  Energy: 63  World: 63  Pos: (1253, 3741)`; Hitpoints is repeated as Prayer and Prayer is reported as Energy.
+- **Workaround:** Use `GIMClient.skill()` for skill levels and do not rely on `stats()` for run energy.
+- **Status:** fixed
+- **Fixed:** 2026-07-22 — updated the decoder for the current seven-field tracker schema (`current/max HP`, `current/max Prayer`, world, energy, trailing metadata), while retaining compatibility with legacy four-field payloads.
+
+### 2026-07-22 — Nix dev shell provides incompatible Yarn 1 for DPS vendor
+
+- **Tool:** DPS vendor setup (`yarn install` in `vendor/osrs-dps-calc`)
+- **Input:** `yarn --cwd vendor/osrs-dps-calc install --immutable` in the checked-in Nix/direnv environment
+- **Expected:** Install the pinned upstream calculator's dependencies using its declared Yarn 4.9.2 release.
+- **Got:** Yarn 1.22.22 refuses to run because upstream declares `packageManager: yarn@4.9.2`; the dev shell's `corepack yarn` also resolves to Yarn 1.22.22.
+- **Workaround:** Run the repository's vendored release directly: `node vendor/osrs-dps-calc/.yarn/releases/yarn-4.9.2.cjs --cwd vendor/osrs-dps-calc install --immutable`.
+- **Status:** open
+- **Fixed:**
+
 <!-- Template — copy this for a new entry:
 
 ### YYYY-MM-DD — <short title>
@@ -42,3 +84,13 @@ expected vs. got, workaround). Note when fixed (don't delete).
 - **Fixed:** (blank until fixed; then: `YYYY-MM-DD — <one-line fix>`)
 
 -->
+
+### 2026-03-24 — osrsdps ignores manually cast spells
+
+- **Tool:** `osrsdps.DpsClient.dps` / `from_gim` / raw calc
+- **Input:** `DpsClient().from_gim({'name':'Hellhound','version':'Level 122'}, spell='Dark demonbane', buffs={'onSlayerTask':True})`
+- **Expected:** Dark Demonbane magic calculation (base max hit 30, 5-tick autocast), with demonbane/task modifiers.
+- **Got:** Master wand melee Bash calculation (`maxHit=12`, `attackSpeedTicks=4`, `combatStyle=Bash`); `markOfDarknessSpell` also has no effect. The same occurs through a raw calc request containing `spell: 'Dark demonbane'`.
+- **Workaround:** use live-Wiki-verified spell/monster/equipment inputs and independently model per-cast damage/accuracy until the sidecar's spell handling is fixed.
+- **Status:** fixed
+- **Fixed:** 2026-03-24 — supplying `spell` now selects the 5-tick Manual Cast magic style by default (with explicit autocast styles still supported), so spell and demonbane/Mark of Darkness modifiers reach the calculator.

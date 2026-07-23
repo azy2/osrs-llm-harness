@@ -25,7 +25,7 @@ SRC = VENDOR / "src"
 NODE_MODULES = VENDOR / "node_modules"
 ENTRY = ROOT / "dps_calc" / "sidecar.mts"
 OUT = ROOT / "dps_calc" / "sidecar.bundle.mjs"
-CALC_REV = "32815ff6cd2dfdd4fb6e17491f5cfdba7ba809d1"
+CALC_REV = "c3831b09b78a24a639d04a1a45f484eaad810d00"
 
 # Same flags as build.sh; paths absolute so cwd/quoting is irrelevant.
 ESBUILD_ARGS = [

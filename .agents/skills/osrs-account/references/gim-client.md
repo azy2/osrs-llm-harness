@@ -11,8 +11,6 @@ Live OSRS account data via the groupiron.men API. **Always check this before ask
 
 **Credentials**: group name, API token, and player RSN live in the **OS credential store** (Windows Credential Manager / Linux Secret Service — see `osrs_math/credstore.py`). Resolution per field: `GIMClient(group=..., token=..., player=...)` args → `GIM_GROUP` / `GIM_TOKEN` / `GIM_PLAYER` env vars → the store (env vars are the headless/CI fallback — never a file). Onboarding a new user: **do not collect the token yourself — it must never enter your context.** Run `python setup.py` (project root — safe for agents): it opens the interactive onboarding in a **new terminal window** on the user's desktop, where they enter group/token/RSN directly (token hidden); it stores everything and live-verifies. Don't run `scripts/gim_onboard.py` from your own shell — it refuses without an interactive stdin. See **SETUP.md** step 3.
 
-**The bank only updates when the player opens their bank in-game.** If a search returns nothing or looks stale, mention it.
-
 | Method | Returns | Example output |
 |--------|---------|-----------------|
 | `c.fetch()` | structured `dict` | Raw: username, skills, inventory, equipment, bank, rune_pouch, seed_vault, quests, stats, position, last_updated. |

@@ -9,7 +9,7 @@ dps = DpsClient()   # spawns the Node sidecar lazily; keep one client per sessio
 
 Headless interface to the **OSRS Wiki DPS calculator** ([weirdgloop/osrs-dps-calc](https://github.com/weirdgloop/osrs-dps-calc)) — the same engine behind the wiki's web calc, running locally via a bundled Node sidecar (`dps_calc/sidecar.bundle.mjs`, JSON-lines over stdio). Full-fidelity: special attacks, slayer helm, demonbane, raid scaling, weakness, powered staves, hit/TTK distributions, NPC→player damage.
 
-**Calc rev is pinned** (`32815ff6`); game data (equipment/monsters/spells JSON) is vendored with it, not fetched live. Verify current stats and changed mechanics with `osrs-wiki` before trusting calculations for recently added or rebalanced content. If the live Wiki and pinned dataset disagree, report the mismatch rather than silently using remembered or substituted values.
+**Calc rev is pinned** (`c3831b09`); game data (equipment/monsters/spells JSON) is vendored with it, not fetched live. Verify current stats and changed mechanics with `osrs-wiki` before trusting calculations for recently added or rebalanced content. If the live Wiki and pinned dataset disagree, report the mismatch rather than silently using remembered or substituted values.
 
 ### Quick reference
 
@@ -59,7 +59,7 @@ dps.raw({"type": "calc", "loadouts": [...], "monster": {...},
 | `boosts` | same keys | raw level deltas (default 0); combined with potions as per-stat max |
 | `potions` | `['super combat', 'ranging potion', ...]` | display names or enum names |
 | `prayers` | `['piety', 'rigour', 'burst of strength', ...]` | case-insensitive |
-| `spell` | `'fire surge'` etc. | required for powered staves / manual casting |
+| `spell` | `'fire surge'` etc. | selects 5-tick Manual Cast by default; pass `style='autocast'` explicitly when supported |
 | `equipment` | slot mapping **or list** of names/IDs | Mapping values: name, numeric ID, or `{name?, id?, version?}`. Lists infer slots. Canonical slots: `head cape neck ammo weapon body shield legs hands feet ring`; human aliases include `amulet→neck`, `torso→body`, `chaps→legs`, `boots→feet`, `gloves→hands`. |
 | `style` | `'lash'`, `'rapid'`, ... | standard bows/crossbows/thrown weapons default to **Rapid**; other categories use their first style |
 | `buffs` | `{onSlayerTask, inWilderness, kandarinDiary, chargeSpell, markOfDarknessSpell, forinthrySurge, soulreaperStacks, baAttackerLevel, chinchompaDistance, usingSunfireRunes}` | **all default false/0** (unlike the website, which defaults onSlayerTask=true) |
@@ -74,6 +74,7 @@ dps.raw({"type": "calc", "loadouts": [...], "monster": {...},
 - **Gear discovery/resolution is forgiving and inspectable.** Function-equivalent versions auto-resolve using the calc's alias families (`Amulet of glory` charges, `Black mask (i)` charges); usable states win over inactive/broken states. Full display names such as `Amulet of glory (3)` work directly. Slot-constrained fuzzy correction handles terminology like `{"chaps": "Mixed hide chaps"}` → Mixed hide legs. Use `resolve_equipment()` as a preflight; every calc result also includes `resolvedEquipment` and `combatStyle`.
 - **Prefer IDs when available.** `lookup_equipment()` returns a ready-to-use `input: {id: ...}`. `from_gim()` uses exact worn IDs by default (falling back to the GIM item name only when the pinned calc dataset lacks that ID). Set `use_equipped=False` for no worn gear.
 - **Ranged defaults to Rapid.** Standard bows, crossbows, and thrown weapons select Rapid unless `style=` is explicit; this differs from the upstream data list's Accurate-first ordering.
+- **A supplied spell defaults to Manual Cast.** This prevents a staff's first melee style from silently overriding the spell. Pass `style='autocast'` or `style='defensive autocast'` explicitly when the weapon supports it. Results expose the resolved `spell` and `combatStyle`.
 - **`accuracy` is a fraction** (0.693 = 69.3%). `ttkSeconds` is expected kill time in seconds (accounts for attack speed; not just HP/DPS).
 - **`userIssues`** on every result: the calc's own warnings (e.g. wrong ammo, missing spell). Always glance at it.
 - **`include={'details': True}`** returns the step-by-step audit trail — use it to *explain* a number, not just quote it.

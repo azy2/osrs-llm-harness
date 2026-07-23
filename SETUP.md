@@ -63,7 +63,7 @@ vendored at a pinned rev and bundled into a single self-contained file:
 # 1. Vendor the calc at the pinned rev
 git clone https://github.com/weirdgloop/osrs-dps-calc vendor/osrs-dps-calc
 cd vendor/osrs-dps-calc
-git checkout 32815ff6cd2dfdd4fb6e17491f5cfdba7ba809d1
+git checkout c3831b09b78a24a639d04a1a45f484eaad810d00
 yarn install
 cd ../..
 

@@ -344,9 +344,26 @@ class GIMClient:
 
     @staticmethod
     def _parse_stats(arr: list) -> dict:
+        """Decode the tracker stats array.
+
+        Current groupiron.men payloads contain current/max HP, current/max
+        Prayer, world, then run energy. Older four-field payloads used the
+        former compact HP/Prayer/Energy/World layout, so retain that fallback.
+        """
+        if len(arr) >= 6:
+            return {
+                "hp": arr[0],
+                "hp_max": arr[1],
+                "prayer": arr[2],
+                "prayer_max": arr[3],
+                "world": arr[4],
+                "energy": arr[5],
+            }
         return {
             "hp": arr[0] if len(arr) > 0 else None,
+            "hp_max": None,
             "prayer": arr[1] if len(arr) > 1 else None,
+            "prayer_max": None,
             "energy": arr[2] if len(arr) > 2 else None,
             "world": arr[3] if len(arr) > 3 else None,
         }

@@ -28,7 +28,7 @@ if hasattr(sys.stdout, "reconfigure"):
 
 BUNDLE = ROOT / "dps_calc" / "sidecar.bundle.mjs"
 VENDOR = ROOT / "vendor" / "osrs-dps-calc"
-CALC_REV = "32815ff6cd2dfdd4fb6e17491f5cfdba7ba809d1"
+CALC_REV = "c3831b09b78a24a639d04a1a45f484eaad810d00"
 
 # Remediation differs by OS: Linux/macOS provision the toolchain through the Nix
 # dev shell (flake.nix + .envrc); native Windows installs Python/Node directly.

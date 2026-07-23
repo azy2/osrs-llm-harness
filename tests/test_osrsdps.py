@@ -180,6 +180,32 @@ class TestFeatures:
         assert accurate["combatStyle"]["name"] == "Accurate"
         assert accurate["attackSpeedTicks"] == 4
 
+    def test_manual_spell_selects_magic_cast_and_applies_demonbane_buffs(self, dps):
+        gear = {"weapon": "Master wand"}
+        base = dps.dps("Hellhound#Level 122", equipment=gear,
+                       skills={"magic": 99}, spell="Dark demonbane",
+                       buffs={"onSlayerTask": True})
+        marked = dps.dps("Hellhound#Level 122", equipment=gear,
+                         skills={"magic": 99}, spell="Dark demonbane",
+                         buffs={"onSlayerTask": True,
+                                "markOfDarknessSpell": True})
+
+        assert base["spell"] == "Dark Demonbane"
+        assert base["combatStyle"] == {
+            "name": "Spell", "type": "magic", "stance": "Manual Cast"
+        }
+        assert base["attackSpeedTicks"] == 5
+        # The current Master wand contributes its 10% magic damage bonus.
+        assert base["maxHit"] == 33
+        assert marked["maxHit"] > base["maxHit"]
+        assert marked["dps"] > base["dps"]
+
+    def test_explicit_autocast_style_is_not_defensive_autocast(self, dps):
+        r = dps.dps("Abyssal demon", equipment={"weapon": "Master wand"},
+                    spell="Fire surge", style="autocast")
+        assert r["combatStyle"]["stance"] == "Autocast"
+        assert r["attackSpeedTicks"] == 5
+
     def test_slayer_helm_on_task(self, dps):
         off = dps.dps("Abyssal demon", equipment={"weapon": "Abyssal whip",
                                                   "head": "Slayer helmet (i)"})

@@ -55,7 +55,7 @@ import Potion from '@/enums/Potion';
 import { spells } from '@/types/Spell';
 import equipmentJson from '../vendor/osrs-dps-calc/cdn/json/equipment.json';
 
-const CALC_REV = '32815ff6cd2dfdd4fb6e17491f5cfdba7ba809d1';
+const CALC_REV = 'c3831b09b78a24a639d04a1a45f484eaad810d00';
 
 // ── Data ─────────────────────────────────────────────────────────────
 
@@ -433,16 +433,24 @@ function resolvedEquipmentSummary(eq: PlayerEquipment): Record<string, unknown> 
     }));
 }
 
-function chooseCombatStyle(category: EquipmentCategory, requested?: string) {
+function chooseCombatStyle(category: EquipmentCategory, requested?: string, hasSpell = false) {
   const styles = getCombatStylesForCategory(category);
   if (requested) {
     const q = norm(requested);
-    const match = styles.find((s) => norm(s.name).includes(q) || norm(s.type).includes(q) || norm(s.stance).includes(q));
+    // Prefer exact matches so "autocast" does not accidentally select
+    // Defensive Autocast merely because it appears first.
+    const match = styles.find((s) => [s.name, s.type, s.stance].some((v) => v !== null && norm(v) === q))
+      ?? styles.find((s) => [s.name, s.type, s.stance].some((v) => v !== null && norm(v).includes(q)));
     if (!match) {
-      throw new Error(`No style matching '${requested}' for weapon category '${category}'. Available: ${styles.map((s) => s.name).join(', ')}`);
+      throw new Error(`No style matching '${requested}' for weapon category '${category}'. Available: ${styles.map((s) => `${s.name} (${s.stance})`).join(', ')}`);
     }
     return match;
   }
+  // Supplying a spell means the player is casting it, not making the weapon's
+  // first melee attack. Manual casting is valid with every weapon category and
+  // has the standard 5-tick cast speed. Callers can request Autocast (or
+  // Defensive Autocast) explicitly when the equipped weapon supports it.
+  if (hasSpell) return styles.find((s) => s.stance === 'Manual Cast')!;
   // The practical DPS default for ordinary ranged weapons is Rapid, not the
   // data list's first/Accurate style. Explicit style always wins.
   if ([EquipmentCategory.BOW, EquipmentCategory.CROSSBOW, EquipmentCategory.THROWN].includes(category)) {
@@ -494,7 +502,7 @@ function buildPlayer(spec: PlayerSpec, monster: Monster): Player {
   p.defensive = calculated.defensive;
 
   const category = p.equipment.weapon?.category ?? EquipmentCategory.NONE;
-  p.style = chooseCombatStyle(category, spec.style);
+  p.style = chooseCombatStyle(category, spec.style, p.spell !== null);
 
   p.attackSpeed = spec.attackSpeed ?? calculateAttackSpeed(p, monster);
   return p;
@@ -534,6 +542,7 @@ function calcOne(p: Player, monster: Monster, calcOpts: Record<string, unknown>,
     ttkSeconds: calc.getTtk(),
     attackSpeedTicks: p.attackSpeed,
     combatStyle: { name: p.style.name, type: p.style.type, stance: p.style.stance },
+    spell: p.spell?.name ?? null,
     resolvedEquipment: resolvedEquipmentSummary(p.equipment),
     userIssues: calc.userIssues,
   };

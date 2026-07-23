@@ -16,9 +16,7 @@ preferences, missing unlock data, or data that is unavailable or stale.
 2. Import and initialize: `from osrs_math import GIMClient; c = GIMClient()`.
 3. Query the narrowest relevant methods; use `c.bank(query)` for item searches
    because it merges bank, inventory, rune pouch, and equipment.
-4. Mention that bank data updates only when the player opens their bank if a
-   result is missing or appears stale.
-5. Feed verified account state into `osrs-math` or `osrs-dps` as needed.
+4. Feed verified account state into `osrs-math` or `osrs-dps` as needed.
 
 ## Credential safety
 
