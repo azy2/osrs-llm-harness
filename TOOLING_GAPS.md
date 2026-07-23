@@ -85,6 +85,16 @@ expected vs. got, workaround). Note when fixed (don't delete).
 
 -->
 
+### 2026-07-23 — CI vendors a stale DPS calculator revision
+
+- **Tool:** GitHub Actions CI / DPS sidecar build
+- **Input:** Push commit `45c099a`, which updated `dps_calc/build.py` and `dps_calc/sidecar.mts` to calculator revision `c3831b09b78a24a639d04a1a45f484eaad810d00`.
+- **Expected:** CI vendors that revision and reproduces the locally built sidecar's test results.
+- **Got:** `.github/workflows/ci.yml` still vendored revision `32815ff6cd2dfdd4fb6e17491f5cfdba7ba809d1`, so the new Master wand test expected the updated 10% magic-damage data but got the old revision's `maxHit=30` instead of `33` on both Linux and Windows.
+- **Workaround:** Run the focused test against the correctly pinned local vendor checkout.
+- **Status:** fixed
+- **Fixed:** 2026-07-23 — synchronized the workflow's `CALC_REV` with the build and sidecar revision.
+
 ### 2026-03-24 — osrsdps ignores manually cast spells
 
 - **Tool:** `osrsdps.DpsClient.dps` / `from_gim` / raw calc
