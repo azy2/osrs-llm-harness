@@ -71,6 +71,25 @@ expected vs. got, workaround). Note when fixed (don't delete).
 - **Status:** open
 - **Fixed:**
 
+### 2026-07-24 — Incoming-damage calc returns no model for Skotizo
+
+- **Tool:** `osrsdps.DpsClient.reverse`
+- **Input:** `dps.reverse(loadout, {"name": "Skotizo"})` with the live equipped gear, 74 Defence, no prayers, and a super combat potion.
+- **Expected:** A nonzero incoming damage model for estimating Skotizo sustain.
+- **Got:** `npcMaxHit=0`, `npcMaxAttackRoll=0`, and `npcDps=None` with no `userIssues`; Skotizo's special attacks are not represented.
+- **Workaround:** Use the DPS calculator only for outgoing TTK; do not claim calculated incoming damage or sustainability for Skotizo.
+- **Status:** open
+- **Fixed:**
+
+### 2026-07-27 — GIMClient omits Sailing from live skill data
+
+- **Tool:** `osrs_math.GIMClient`
+- **Input:** `GIMClient().fetch()` / `GIMClient().skill("sailing")`
+- **Expected:** Current Sailing level and XP for charting-access calculations.
+- **Got:** `fetch()` returned only the 23 pre-Sailing skills; `skill("sailing")` returned `No skill matching 'sailing'`.
+- **Workaround:** Use the live Wiki for charting requirements/rewards, but the account-specific accessible total and resulting level cannot be determined until Sailing data is exposed or the current Sailing level is supplied.
+- **Status:** open
+
 <!-- Template — copy this for a new entry:
 
 ### YYYY-MM-DD — <short title>
