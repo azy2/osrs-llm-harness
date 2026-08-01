@@ -19,7 +19,7 @@ jobs:
         os: [ubuntu-latest, windows-latest]
 
     env:
-      CALC_REV: c3831b09b78a24a639d04a1a45f484eaad810d00
+      CALC_REV: 6cd50307958f2191e9c49d047c0ed5aefcb07b5f
 
     steps:
       - uses: actions/checkout@v4
