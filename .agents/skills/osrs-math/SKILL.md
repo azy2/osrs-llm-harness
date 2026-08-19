@@ -1,34 +1,40 @@
 ---
 name: osrs-math
-description: Tested OSRS probability, drop, collection, XP, tick, farming-yield, and banked-XP calculations. Use after verifying all game-data inputs with osrs-wiki.
+description: Calculate OSRS probability, drops, collection completion, XP, ticks, farming yield, and banked XP with tested local functions. Use after verifying game-data inputs with osrs-wiki.
 ---
 
-# OSRS Math
+# OSRS math
 
-Prefer `osrs_math` to hand-implementing formulas. Its calculation functions and
-universal XP table are tested, but selecting the wrong model or supplying bad
-inputs still produces a bad answer; investigate surprising output rather than
-treating the library as infallible. Item rates, mechanics, XP rates, and
-interpolation constants are live game data and must first be verified with
-`osrs-wiki`.
+Use `osrs_math` instead of reimplementing its formulas.
 
 ```python
 import osrs_math as m
 ```
 
-Select the correct probability model deliberately. In particular, distinguish
-one item count (negative binomial), mutually exclusive set drops (weighted
-coupon collector), and independently possible per-kill drops.
+## Workflow
 
-## References
+1. Verify rates, mechanics, XP values, and interpolation constants with
+   `osrs-wiki`. Load `osrs-account` when player state matters.
+2. Choose the probability model explicitly. Separate counts of one item
+   (negative binomial), mutually exclusive set drops (weighted coupon
+   collector), and independent per-kill drops.
+3. Run the narrowest library function that matches the question.
+4. Check units, rate semantics, version filters, roll counts, and value fields.
+   Investigate surprising output before reporting it.
+5. For combat-derived inputs, run `osrs-dps` first and include noncombat
+   downtime before converting results to hourly rates.
 
-- [references/probability.md](references/probability.md): probability,
-  simulation, collection completion, and duplicate protection.
-- [references/drops.md](references/drops.md): drop-table math, expected value,
+The calculation is complete when every game-data input is sourced, the model
+and units match the mechanic, and the result passes a sanity check.
+
+## Reference triggers
+
+- Read [references/probability.md](references/probability.md) for probability,
+  simulation, set completion, and duplicate protection.
+- Read [references/drops.md](references/drops.md) for drop math, expected value,
   banked XP, and prayer joins.
-- [references/xp.md](references/xp.md): XP/level planning and game ticks.
-- [references/farming.md](references/farming.md): Jagex interpolation and yield.
-- [references/cli.md](references/cli.md): command-line examples for all areas.
-
-For calculations using this player's state, load `osrs-account` first. For
-combat outputs, use `osrs-dps`, then use this skill for downstream rates.
+- Read [references/xp.md](references/xp.md) for XP planning and ticks.
+- Read [references/farming.md](references/farming.md) for Jagex interpolation
+  and yield.
+- Read [references/cli.md](references/cli.md) when the command line is the
+  shortest path.

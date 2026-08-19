@@ -1,39 +1,60 @@
-# GIMClient Reference
+# GIMClient reference
 
-### `GIMClient` — live player data (check before asking the user)
+`GIMClient` fetches live account data from groupiron.men. Account responses are
+never cached. Static item names, quest names, quest order, and diary labels
+come from `wiki_cache/`.
 
 ```python
 from osrs_math import GIMClient
-c = GIMClient()  # credentials resolve from the OS credential store / env
+c = GIMClient()
 ```
 
-Live OSRS account data via the groupiron.men API. **Always check this before asking the user about stats, bank, or quests — you already have it.** Static lookups (item IDs → names, quest indices → names) load from `wiki_cache/items.json`, `wiki_cache/quests.json`, `wiki_cache/quest_order.txt`. The account fetch itself is **never cached** — every call is fresh.
+## Credential resolution
 
-**Credentials**: group name, API token, and player RSN live in the **OS credential store** (Windows Credential Manager / Linux Secret Service — see `osrs_math/credstore.py`). Resolution per field: `GIMClient(group=..., token=..., player=...)` args → `GIM_GROUP` / `GIM_TOKEN` / `GIM_PLAYER` env vars → the store (env vars are the headless/CI fallback — never a file). Onboarding a new user: **do not collect the token yourself — it must never enter your context.** Run `python setup.py` (project root — safe for agents): it opens the interactive onboarding in a **new terminal window** on the user's desktop, where they enter group/token/RSN directly (token hidden); it stores everything and live-verifies. Don't run `scripts/gim_onboard.py` from your own shell — it refuses without an interactive stdin. See **SETUP.md** step 3.
+Each credential resolves in this order:
 
-| Method | Returns | Example output |
-|--------|---------|-----------------|
-| `c.fetch()` | structured `dict` | Raw: username, skills, inventory, equipment, bank, rune_pouch, seed_vault, quests, stats, position, last_updated. |
-| `c.skill(name=None)` | str | `"Magic: Level 80 (2,180,641 XP)"`. No arg = all 23 skills. Fuzzy + aliases (`"hp"`→Hitpoints, `"str"`→Strength, `"craft"`→Crafting, …). |
-| `c.inventory(query=None)` | str | Items in inventory, optionally filtered. |
-| `c.equipment(query=None)` | str | Worn items. |
-| `c.bank(query=None)` | str | **Merged: bank + inventory + rune pouch + equipment.** Always use this for item searches — finds things wherever they are. |
-| `c.bank_find(query)` | str | Alias for `bank(query)`. |
-| `c.seed_vault(query=None)` | str | Seed vault contents. |
-| `c.rune_pouch()` | str | Rune pouch contents. |
-| `c.quest(query=None)` | str | No arg: `"Quests: 143/210 completed, 5 started, 62 not started"`. With arg: fuzzy-matches all quests containing the query words; status is `completed` / `started` / `not started`. |
-| `c.position()` | str | `"Position: (x, y, plane N) — Area name"` (area guessed from coords). |
-| `c.diary(query=None)` | str | Achievement Diary completion. No arg: per-region tier summary (`"Diaries: 3/12 regions complete, 9/48 tiers complete"` + `✓E ✓M ✓H ✗El` per region). With a region name (fuzzy: `"kand"`, `"kourend"`, `"lum"`): per-tier counts and the incomplete tasks listed by name. Decoded from `diary_vars` via the same bit/value table the groupiron.men site uses; task labels cached in `wiki_cache/diary_data.json` (fetched once on first use). |
-| `c.stats()` | str | HP, prayer, energy, world, position. |
-| `c.total_level()` | str | `"Total level: N"`. |
-| `c.summary()` | str | Full multi-line account snapshot (skills sorted, inv, equip, bank count, last updated). |
-| `c.item_name(item_id)` | str | ID → name. |
-| `c.quest_name(idx)` | str | API array index → quest name (uses RuneLite enum ordinal order from `quest_order.txt`). |
+1. Explicit `GIMClient(group=..., token=..., player=...)` argument.
+2. `GIM_GROUP`, `GIM_TOKEN`, or `GIM_PLAYER` environment variable for headless
+   or CI use.
+3. The OS credential store through `osrs_math/credstore.py`.
 
-**Quest status codes:** `0`=started, `1`=not started, `2`=completed.
+For onboarding, run `python setup.py` from the project root. It opens a separate
+interactive terminal where the user enters the hidden token, stores the
+credentials, and verifies them. Running `scripts/gim_onboard.py` from an agent
+shell fails because it requires interactive input.
 
-**Quest mapping pitfall:** API quest arrays use RuneLite enum ordinal order,
-not sorted varp IDs. Use `wiki_cache/quest_order.txt`; never derive the mapping
-by sorting `quests.json` keys.
+## Methods
 
-**Proper order when an answer depends on game facts:** Wiki the factual content → `GIMClient` to ground it in the user's actual account (do they have the level? the item? the quest done? the diary tier?) → `osrs_math` for the calculation. Pure account-state lookups can go directly to `GIMClient`. For diary requirements (e.g. Kandarin diary magic secateurs bonus, the flat +10/13/17/25 in `jagex_interp`), check `c.diary("kandarin")` to see which tiers are complete before applying the bonus.
+| Method | Result |
+|---|---|
+| `c.fetch()` | Structured `dict` containing username, skills, inventory, equipment, bank, rune pouch, seed vault, quests, stats, position, and `last_updated`. |
+| `c.skill(name=None)` | One fuzzy-matched skill or all 23 skills. Aliases such as `hp`, `str`, and `craft` work. |
+| `c.inventory(query=None)` | Inventory, optionally filtered. |
+| `c.equipment(query=None)` | Worn equipment, optionally filtered. |
+| `c.bank(query=None)` | Bank, inventory, rune pouch, and equipment combined. Use this for item searches. |
+| `c.bank_find(query)` | Alias for `c.bank(query)`. |
+| `c.seed_vault(query=None)` | Seed vault contents. |
+| `c.rune_pouch()` | Rune pouch contents. |
+| `c.quest(query=None)` | Quest summary or fuzzy matches with `completed`, `started`, or `not started` status. |
+| `c.position()` | Coordinates, plane, and inferred area. |
+| `c.diary(query=None)` | All-region tier summary or one fuzzy-matched region with per-tier counts and incomplete tasks. |
+| `c.stats()` | Hitpoints, prayer, run energy, world, and position. |
+| `c.total_level()` | Total level. |
+| `c.summary()` | Multiline account snapshot. |
+| `c.item_name(item_id)` | Item ID to name. |
+| `c.quest_name(idx)` | API quest-array index to name. |
+
+## Quest and diary details
+
+Quest status codes are `0` for started, `1` for not started, and `2` for
+completed.
+
+The API quest array uses RuneLite enum ordinal order. Resolve it with
+`wiki_cache/quest_order.txt`; sorting the varp IDs in `quests.json` produces the
+wrong mapping.
+
+Diary completion is decoded from `diary_vars` with the same bit and value table
+used by groupiron.men. Labels in `wiki_cache/diary_data.json` are fetched on
+first use. For mechanics tied to a diary tier, verify the mechanic with the
+Wiki, then call the matching region, such as `c.diary("kandarin")`, before
+applying it.

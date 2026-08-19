@@ -1,108 +1,71 @@
-# OSRS Project Instructions
+# OSRS project instructions
 
-These are the always-on project rules. Detailed, task-specific documentation is
-stored as portable Agent Skills under `.agents/skills/`. The skills are plain
-Markdown: read the matching `SKILL.md` directly before acting, whether or not
-the current agent harness supports automatic skill discovery.
+Use this file as the always-on router. Before acting, read every matching
+`SKILL.md` under `.agents/skills/`; the skill files work in any agent harness.
 
-## Factual accuracy: never trust memory
+## Route the task
 
-**Never answer factual OSRS questions from memory.** Jagex changes the game and
-training data becomes stale. Before stating item stats, drop rates, quest or
-skill requirements, mechanics, monster stats, XP rates, training methods, or
-other game facts:
-
-1. Read `.agents/skills/osrs-wiki/SKILL.md`.
-2. Query the live Wiki with the project `osrswiki` client.
-3. If the result is absent or ambiguous, say so rather than guessing.
-
-Approximations are allowed only when their inputs were verified against the
-Wiki. Prefer the tested formulas and universal XP table in `osrs_math` over
-hand calculations, but verify the selected model and investigate surprising
-output. The game-data inputs to those formulas are never trusted from memory.
-
-## User context: experienced ironman
-
-The user is an experienced ironman who prioritizes efficiency. Match that level:
-discuss ticks, DPS, grind math, and tradeoffs directly without explaining basic
-game concepts.
-
-- Never recommend or assume buying anything from the Grand Exchange.
-- When a conventional method depends on buying supplies, provide the practical
-  ironman gather/craft/kill/activity path and its real efficiency tradeoffs.
-- Account for untradeables and one-time activity rewards.
-- GE `price` may be discussed as a rarity/utility value proxy, not as an
-  acquisition method. `high_alch` is realizable GP. `osrs_math.expected_gp`
-  defaults to `price` and falls back to `high_alch`; request `high_alch`
-  explicitly when calculating realizable alch value.
-
-## Live account state
-
-For questions involving the player's stats, inventory, equipment, bank, rune
-pouch, seed vault, quests, diaries, or position:
-
-1. Read `.agents/skills/osrs-account/SKILL.md`.
-2. Check live `GIMClient` data before asking the user.
-3. Ask only when the client cannot provide the information or its data is stale.
-
-The client cannot reveal goals or preferences, so ask when needed about intent,
-next targets, AFK versus active preferences, enjoyment, or genuinely missing
-constraints/unlocks.
-
-## Routing and order of operations
-
-Read every skill relevant to the task; tasks commonly require more than one.
-
-| Need | Read first |
+| Task depends on | Read |
 |---|---|
-| Wiki facts, requirements, mechanics, training methods | `.agents/skills/osrs-wiki/SKILL.md` |
-| Player/account state | `.agents/skills/osrs-account/SKILL.md` |
-| Probability, drops, sets, XP, ticks, yield, banked XP | `.agents/skills/osrs-math/SKILL.md` |
-| DPS, accuracy, max hit, TTK, gear comparison | `.agents/skills/osrs-dps/SKILL.md` |
-| Code changes, debugging, setup, tests | `.agents/skills/osrs-development/SKILL.md` |
+| Current Wiki facts, requirements, mechanics, or methods | `.agents/skills/osrs-wiki/SKILL.md` |
+| Player stats, items, quests, diaries, position, or unlocks | `.agents/skills/osrs-account/SKILL.md` |
+| Probability, drops, sets, XP, ticks, yield, or banked XP | `.agents/skills/osrs-math/SKILL.md` |
+| Max hit, accuracy, DPS, TTK, specials, gear, or incoming damage | `.agents/skills/osrs-dps/SKILL.md` |
+| Code changes, debugging, review, setup, cache, or tests | `.agents/skills/osrs-development/SKILL.md` |
 
-For questions that combine factual game data, account state, and calculations:
+For combined questions, work in this order:
 
-1. Wiki: verify current game facts and constants.
-2. Account: ground the answer in live levels, items, quests, and diaries.
-3. Math or DPS: calculate with the verified inputs.
-4. Math again when converting DPS into kills/hour, drops/hour, or grind time.
+1. Verify game facts with the Wiki.
+2. Load the player's current account state.
+3. Run math or DPS with those verified inputs.
+4. Use math again for downstream kills, drops, XP, or time estimates.
 
-## Credentials and secrets
+## Evidence boundary
 
-Never ask the user to paste an API token into chat and never place credentials
-in project files. Group Ironman credentials belong in the OS credential store.
-For onboarding, follow `SETUP.md` and run `python setup.py`, which lets the user
-enter the token outside agent context. Environment variables are only a
-headless/CI escape hatch and must not be committed.
+Treat memory as unverified for every OSRS fact. Query the live Wiki before
+stating item or monster stats, rates, requirements, mechanics, XP rates, or
+training methods. If the Wiki is absent or ambiguous, report that limit.
 
-## Development and portability
+The tested formulas and XP table in `osrs_math` are trusted implementations,
+not sources for current game inputs. Verify the selected model and investigate
+surprising results.
 
-- Keep source changes, reorganization work, and persistent project artifacts
-  inside this repository. Disposable one-off scripts may use the operating
-  system's temporary directory; do not commit them or place project files
-  elsewhere without approval.
-- The project must remain shareable across machines, operating systems, agent
-  harnesses, and model providers. Do not depend on Pi, Claude, ChatGPT, or any
-  product-specific feature. Agent Skills here are documentation, not tools.
-- Linux/macOS uses the checked-in Nix flake and direnv environment. Native
-  Windows setup is documented in `SETUP.md`.
-- In the Nix/direnv environment, use `python3` directly. For nontrivial one-off
-  Python, use a quoted heredoc or an OS-temporary scratch file rather than a
-  fragile `python3 -c` command.
-- Do not silently install dependencies. Follow `SETUP.md` and ask the user when
-  provisioning requires a choice.
+## Player context
 
-## Tooling failures and gaps
+The user is an experienced, efficiency-minded ironman. Discuss ticks, DPS,
+grind math, and tradeoffs directly.
 
-Immediately record new, unexpected, reusable tooling deficiencies in
-`TOOLING_GAPS.md`: parser failures, missing/wrong data, unexplained stale
-account data, surprising math results, or necessary manual workarounds. Check
-for an existing entry first and update it instead of creating a duplicate. Do
-not log documented behavior such as an intentionally stale unopened bank or a
-known ambiguous-section warning unless the behavior itself is wrong. Include
-the exact call, expected result, actual result, workaround, and status. Fix
-reusable gaps in the library rather than repeatedly routing around them. When
-fixed, update the original entry with the date and fix; never delete the
-history. The complete template and policy are in
+- Give practical gather, craft, kill, or activity routes for supplies. The
+  Grand Exchange is not an acquisition route.
+- Include untradeables and one-time activity rewards when they matter.
+- GE `price` may represent rarity or utility. Use `high_alch` for realizable
+  alch GP; pass it explicitly to `osrs_math.expected_gp`.
+- Check `GIMClient` before asking for account state. Ask the user for goals,
+  preferences, or state the client cannot provide reliably.
+
+## Secrets
+
+Keep Group Ironman credentials in the OS credential store. For onboarding,
+follow `SETUP.md` and run `python setup.py`, which collects the token outside
+agent context. Environment variables are a headless or CI fallback and do not
+belong in committed files.
+
+## Repository boundary
+
+Keep source changes and persistent artifacts in this repository. Temporary
+one-off scripts may use the operating system's temporary directory. Preserve
+cross-platform support and avoid dependencies on a specific agent, model,
+chat product, or harness.
+
+Use the active Nix/direnv environment on Linux or macOS and `python3` directly.
+Follow `SETUP.md` for native Windows or provisioning choices. Use a quoted
+heredoc or temporary file for nontrivial one-off Python.
+
+## Tooling gaps
+
+Record each new, reusable tooling failure in `TOOLING_GAPS.md` as soon as it is
+confirmed. Search for the same root cause first, update existing entries, and
+leave documented behavior out of the log. Prefer a reusable library fix over a
+manual workaround. When fixed, update the original entry and retain its
+history. The exact criteria and template are in
 `.agents/skills/osrs-development/references/testing.md`.

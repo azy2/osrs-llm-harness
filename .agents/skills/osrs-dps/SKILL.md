@@ -1,30 +1,38 @@
 ---
 name: osrs-dps
-description: Headless OSRS Wiki DPS calculator for max hits, accuracy, DPS, TTK, special attacks, gear comparisons, and incoming damage. Use for every combat calculation.
+description: Calculate OSRS max hits, accuracy, DPS, TTK, special attacks, gear comparisons, and incoming damage with the local Wiki DPS engine. Use for every combat calculation.
 ---
 
 # OSRS DPS
 
-Use the local `osrsdps.DpsClient`, not remembered combat formulas, for combat
-comparisons and calculations. Verify monster and mechanic context with
-`osrs-wiki`; use `osrs-account` when live levels or equipment matter.
+Use `osrsdps.DpsClient` for combat math. Its engine and game data are pinned, so
+current monster, equipment, and mechanic facts still come from `osrs-wiki`.
+Load `osrs-account` when player levels or owned equipment matter.
 
-## Required workflow
+## Workflow
 
-1. Remember that the calculator and its game data are pinned, not live. Verify
-   current equipment, monster stats, and changed mechanics with `osrs-wiki`,
-   especially for recently added or rebalanced content.
-2. Create one `DpsClient` per multi-call session.
-3. Resolve ambiguous equipment or monsters before relying on a result.
-4. Prefer exact item IDs when available, especially from `GIMClient`.
-5. Inspect `userIssues`, `resolvedEquipment`, and `combatStyle` on every result.
-6. State relevant assumptions: styles, potions, prayers, task status, monster
-   version, current HP, defence reductions, and raid scaling.
-7. Use `include={'details': True}` when explaining why numbers differ.
-8. Use `osrs-math` for downstream probability, drops/hour, or time estimates,
-   and account for respawn, travel, banking, mechanics, and other downtime.
+1. Verify current inputs with `osrs-wiki`, especially for new or rebalanced
+   content. Report any mismatch between the live Wiki and pinned calculator.
+2. Create one `DpsClient` for the session. Prefer exact item IDs, including IDs
+   returned by `GIMClient`.
+3. Resolve ambiguous equipment, styles, and monster versions before comparing
+   results.
+4. Inspect `userIssues`, `resolvedEquipment`, and `combatStyle` on every result.
+   A result with an unresolved issue is not ready to report.
+5. State the assumptions that affect the answer, such as style, boosts,
+   prayers, task status, monster version, current HP, defence reductions, and
+   raid scaling.
+6. Request `include={'details': True}` when the explanation depends on the
+   calculation path.
+7. Use `osrs-math` for probability and rate conversions. Add respawn, travel,
+   banking, phase transitions, and mechanics before presenting practical
+   kills per hour.
 
-## Reference
+The calculation is complete when its inputs are current, resolution fields and
+warnings have been checked, and all material assumptions are stated.
 
-Read [references/dps-client.md](references/dps-client.md) for the complete API,
-player and monster specs, equipment behavior, caveats, and process lifecycle.
+## Reference trigger
+
+Read [references/dps-client.md](references/dps-client.md) for request types,
+player and monster specs, resolution behavior, result fields, and process
+lifecycle.

@@ -1,0 +1,19 @@
+{
+    "KPackageStructure": "Plasma/Applet",
+    "KPlugin": {
+        "Authors": [
+            {
+                "Name": "Ben Lambeth"
+            }
+        ],
+        "Category": "Utilities",
+        "Description": "Manually refresh and display ranked OSRS shooting stars",
+        "Icon": "starred-symbolic",
+        "Id": "org.azy.shootingstars",
+        "License": "MIT",
+        "Name": "OSRS Shooting Stars",
+        "Version": "1.0.0",
+        "Website": "https://osrsportal.com/shooting-stars-tracker"
+    },
+    "X-Plasma-API-Minimum-Version": "6.0"
+}

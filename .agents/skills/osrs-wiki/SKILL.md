@@ -1,33 +1,40 @@
 ---
 name: osrs-wiki
-description: Live OSRS Wiki lookup and structured extraction. Must be used for item stats, drop rates, quest requirements, mechanics, monster stats, training methods, and all other factual OSRS claims.
+description: Verify live OSRS item and monster stats, drop rates, quest requirements, mechanics, XP rates, and training methods with structured Wiki extraction. Use for every factual OSRS claim.
 ---
 
 # OSRS Wiki
 
-Never answer factual OSRS questions from memory. Verify them against the live
-Wiki with the project's `osrswiki` client. If data is absent or ambiguous, say
-so rather than guessing.
+Treat remembered OSRS facts as unverified. Use the live Wiki through the local
+`osrswiki` client, and report missing or ambiguous evidence instead of guessing.
 
-## Required workflow
+## Workflow
 
-1. Import and initialize: `from osrswiki import Wiki; wiki = Wiki()`.
-2. Resolve the canonical page with `wiki.resolve(query)`.
-3. Discover its structure with `wiki.page_info(title)` before extraction.
-4. Extract only the relevant section or use the appropriate structured method.
-5. Use raw HTML, wikitext, subpages, or Bucket only after normal methods fail.
-6. Log new, unexpected, reusable client/parser failures or workarounds in
-   `TOOLING_GAPS.md` after checking for an existing entry; do not log documented
-   expected behavior.
+1. Create the client:
 
-Structured game data from this skill is the input to `osrs-math` and
-`osrs-dps`; do not substitute remembered values.
+   ```python
+   from osrswiki import Wiki
+   wiki = Wiki()
+   ```
 
-## References
+2. Resolve the canonical title with `wiki.resolve(query)`.
+3. Inspect `wiki.page_info(title)` before extracting from a large or unfamiliar
+   page.
+4. Extract only the relevant section or call the matching structured method.
+5. If normal extraction is absent or wrong, inspect raw HTML, wikitext,
+   subpages, or Bucket data in that order as appropriate.
+6. Record any new, reusable client or parser failure in `TOOLING_GAPS.md` after
+   checking for the same root cause.
 
-- Read [references/api.md](references/api.md) for discovery, the complete API,
-  tables, and standard extraction.
+The lookup is complete when each factual input has a current Wiki result and
+the correct page, section, and version are resolved. Pass those values to
+`osrs-math` or `osrs-dps`; never replace them with memory.
+
+## Reference triggers
+
+- Read [references/api.md](references/api.md) for discovery, extraction,
+  structured methods, tables, caching, and the full API.
 - Read [references/bucket.md](references/bucket.md) for drop fields, source
-  fields, and custom Bucket queries.
+  fields, or custom Bucket queries.
 - Read [references/pitfalls.md](references/pitfalls.md) when extraction is
-  surprising or fails, and before handling unusual tables or versions.
+  surprising, versions or sections are ambiguous, or normal methods fail.

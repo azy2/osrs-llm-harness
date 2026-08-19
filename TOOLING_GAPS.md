@@ -123,3 +123,13 @@ expected vs. got, workaround). Note when fixed (don't delete).
 - **Workaround:** use live-Wiki-verified spell/monster/equipment inputs and independently model per-cast damage/accuracy until the sidecar's spell handling is fixed.
 - **Status:** fixed
 - **Fixed:** 2026-03-24 — supplying `spell` now selects the 5-tick Manual Cast magic style by default (with explicit autocast styles still supported), so spell and demonbane/Mark of Darkness modifiers reach the calculator.
+
+### 2026-08-18 — Missing Secret Service backend is reported as missing GIM credentials
+
+- **Tool:** `osrs_math.GIMClient` / `osrs_math.credstore.load_gim_credentials`
+- **Input:** `GIMClient()` in a desktop session with a valid `osrs-harness`/`gim` Secret Service entry but without `secret-tool` on `PATH`.
+- **Expected:** An actionable `SecretStoreError` explaining that `secret-tool` is unavailable or that the project dev shell must be entered.
+- **Got:** `load_gim_credentials()` suppresses the backend error and `GIMClient()` raises `MissingCredentialsError: GIM credentials not configured`, incorrectly implying that the saved entry does not exist.
+- **Workaround:** Run the account query through `nix develop -c python3`; the dev shell provides `libsecret`, and the existing credential loads successfully.
+- **Status:** open
+- **Fixed:**

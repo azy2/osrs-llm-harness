@@ -1,41 +1,42 @@
-# Wiki Extraction Pitfalls
+# Wiki extraction pitfalls
 
-## Drop sources and fields
+## Resolve the right target
 
-- **Rare Drop Table coverage:** the bucket-backed `drop_sources()` returns every
-  DropsLine for an item, including RDT/Gem-table sources. The Bucket RDT flag is
-  sparsely populated, however, so many indirect rows are not labeled
-  `via_rare_drop_table`; inspect provenance and rates when that distinction
-  matters.
-- **Citations:** `wiki.drops()` resolves numeric and named citation markers. The
-  `citations` field contains the source text.
-- **Machine fractions are comma-free:** `rarity` preserves display formatting
-  such as `"2 × 1/1,024"`, while `rarity_fraction` and `per_roll_fraction` use
-  canonical values such as `"1/1024"`. Feed machine fields to `osrs_math`.
+- `wiki.resolve()` is fuzzy and follows redirects. `wiki.search()` is
+  exact-prefix discovery.
+- Section names vary and can repeat. Inspect `page_info()` and
+  `section_indices()`, then pass `occurrence=N` or a resolved numeric section
+  index when needed.
+- Parent sections may hold no direct content because their child sections hold
+  the data.
+- Data may live on a subpage. Call `wiki.subpages(title)` when expected content
+  is missing; `page_info()` does not list subpages.
+- Members training methods usually live on `Skill training`. Skills with F2P
+  variants often use `Pay-to-play Skill training`. Resolve and inspect the
+  current page before extracting.
 
-## Pages, sections, and tables
+## Choose the right parser
 
-- **Infoboxes omit many requirements.** Crafting and skill requirements often
-  live in prose or level-up tables. Jewellery crafting requirements are
-  commonly on the unstrung item page.
-- **Resolve and search differ.** `wiki.resolve()` is fuzzy; `wiki.search()` is
-  exact-prefix discovery. All normal lookups follow redirects.
-- **Section names vary and may be duplicated.** Use `page_info()` and
-  `section_indices()` first. When names are duplicated, pass `occurrence=N` or
-  a numeric section index rather than silently accepting the first section.
-- **Table indices are fragile.** Filter by section, caption, or CSS class; never
-  rely on a table's numeric position.
-- **Table-only sections:** `extract()` returns a marker directing callers to
-  `tables()` or `drops()`. Follow it rather than treating the marker as prose.
-- **Markdown rendering truncates long cells.** Use `Table.to_dicts()` or raw
-  cell text when complete values matter; `to_markdown()` is for compact output.
-- **Data may live on subpages.** `page_info()` does not discover them; call
-  `wiki.subpages(title)` when expected data is absent.
-- **Multi-word infobox templates:** use `wiki.infoboxes()` for automatic
-  detection instead of guessing a shortened template name.
+- An infobox does not contain every requirement. Crafting and skill
+  requirements often appear in prose or level-up tables; jewellery crafting
+  requirements commonly appear on the unstrung item page.
+- Use `wiki.infoboxes()` when the template name is uncertain. Guessing a short
+  name fails for some multi-word templates.
+- A table-only `extract()` call returns a marker pointing to `tables()` or
+  `drops()`. Treat the marker as routing information.
+- Filter tables by section, caption, or CSS class. Numeric positions change
+  when Wiki editors reorder the page.
+- `Table.to_markdown()` truncates long cells by default. Use `to_dicts()` or
+  raw cell text when every value matters.
 
-## Training pages
+## Interpret drop data carefully
 
-Members-only skill methods generally live on `"Skill training"`; skills with
-F2P variants generally use `"Pay-to-play Skill training"`. Resolve and inspect
-the current page before extracting a section.
+- Bucket-backed `drop_sources()` includes Rare and Gem Drop Table rows, but the
+  Wiki's RDT flag is sparse. Inspect provenance and rates when direct versus
+  indirect source matters.
+- `wiki.drops()` resolves numeric and named citations into `citations`.
+- `rarity` preserves display text such as `2 × 1/1,024`.
+  `rarity_fraction` and `per_roll_fraction` are canonical and comma-free; use
+  those fields with `osrs_math`.
+- Whole-page drops may contain several source versions. Filter to the intended
+  version before aggregating rates or value.

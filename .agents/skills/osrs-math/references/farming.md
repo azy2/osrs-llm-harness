@@ -1,29 +1,40 @@
-# Farming and Jagex Interpolation Reference
+# Farming and Jagex interpolation reference
 
-### `jagex_interp` — the 256-fraction interpolation (farming/yield/success)
+## The 256-point interpolation
 
-Jagex uses the *same* linear interpolation for every chance-based skill mechanic. The formula:
+Jagex uses this linear interpolation for many chance-based skill mechanics:
 
-```
-raw = floor((low*(99-level) + high*(level-1)) / 98)
+```text
+raw = floor((low * (99 - level) + high * (level - 1)) / 98)
 chance = raw / 256
 ```
 
-The CTS constants (`low`, `high`) are game data — look them up from the wiki Lua module (`wiki.wikitext("Module:Herb Farming calculator")`, etc.) and pass them in. **The formula is the repeated part; the constants are the one-off lookup.** Wiki prose often rounds these 256-based chances (for example, displaying 150/256 as 59%), so use the Lua constants rather than reversing a rounded percentage.
+The formula is reusable; `low` and `high` are current game data. Read them from
+the relevant Wiki Lua module, such as
+`wiki.wikitext("Module:Herb Farming calculator")`. Wiki prose often rounds
+256-based chances, so do not reconstruct constants from a displayed percent.
 
 ```python
-m.raw_interp(39, 80, 99)           # → 80 (the raw numerator)
-m.interp_chance(39, 80, 99)        # → 0.3125 (bare, no modifiers)
+m.raw_interp(39, 80, 99)       # 80
+m.interp_chance(39, 80, 99)    # 0.3125
 
-m.chance_to_save(low, high, level,
-                 item_bonus=0.0,         # magic secateurs +0.1
-                 flat_bonus=0,           # Kandarin diary +10/13/17/25
-                 multiplicative_bonus=0.0)  # Attas plant +0.05
-# Modifier order: item (mult, floored) → flat (add) → mult (floored) → interpolate
+m.chance_to_save(
+    low,
+    high,
+    level,
+    item_bonus=0.0,
+    flat_bonus=0,
+    multiplicative_bonus=0.0,
+)
 
-m.yield_from_lives(low, high, level, lives, ...)  # lives / (1 - save)
-# lives: 3 (no compost) ... 6 (ultracompost)
-# e.g. m.yield_from_lives(150, 210, 99, lives=5) → 27.8 (giant seaweed, supercompost)
-
+m.yield_from_lives(low, high, level, lives, ...)
 m.expected_actions_until_failure(save_chance, starting_lives)
 ```
+
+`chance_to_save` applies modifiers in this order: item multiplier and floor,
+flat addition, multiplicative bonus and floor, then interpolation. Verify each
+modifier and the player's diary state before passing it.
+
+For crops with depletion lives, expected yield is
+`lives / (1 - save_chance)`. Compost commonly supplies three through six
+lives, but the actual mechanic and chosen compost remain Wiki inputs.
